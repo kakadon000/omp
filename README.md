@@ -28,6 +28,32 @@ distinctive, not into reinventing video decoding.
   you pick**, ten one-tap presets, themes that travel as `.omptheme` files,
   adjustable transparency, Reduced Effects for low-end PCs.
 
+## What's new in v0.19.0 — ULTRA GOOD LOOKING (app, installer, three new moves)
+
+The polish drop — it looks better everywhere, including the setup wizard:
+
+- **The installer wears OMP now** — a branded header image on every
+  installer page (wordmark + play glyph + "Every Format. One Player."),
+  full-height welcome/finish art with the big play roundel, and the OMP
+  icon on the installer executable itself. The first thing you see of
+  OMP is OMP, not a generic wizard.
+- **The app got prettier** — cards lift with a soft real shadow on
+  hover, the accent button glows, the Home greeting melts into the
+  accent color, section labels carry an accent tick, quick-launch icons
+  warm to the accent, the sidebar's active item glows, icon buttons
+  raise under your cursor, the seek bar thickens as you aim at it, and
+  a soft scrim keeps the control bar readable over bright scenes
+  (native mpv surface untouched).
+- **Double-click any video for fullscreen** — on BOTH engines now,
+  including the native mpv view where it never worked before.
+- **Always-on-top** — the pin button (control bar + right-click menu)
+  keeps the player floating above every other window.
+- **Ctrl+,** jumps to Settings from anywhere; **Ctrl+O** opens a media
+  file from every screen, not just the player.
+- Everything from v0.18.0 rides along: the rAF playback clock,
+  instant first navigation, wheel volume, Settings filter, first-run
+  tips, chapters, bookmarks, Night mode.
+
 ## What's new in v0.18.0 — SUPER PRO MAX ULTRA (faster, smoother, easier)
 
 The player you have, dialed to maximum:

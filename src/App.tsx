@@ -8,7 +8,7 @@ import { Icon } from "./components/Icon";
 import { ContextMenuHost } from "./components/ContextMenu";
 import { ShortcutsModal, SHORTCUT_GROUPS } from "./components/ShortcutsModal";
 import { useRoute, navigate, type Route } from "./lib/router";
-import { getShellInfo, invoke, isTauri, tauriListen, APP_VERSION } from "./lib/tauri";
+import { getShellInfo, invoke, isTauri, tauriListen, openMediaFile, APP_VERSION } from "./lib/tauri";
 import { initEngine } from "./lib/engine";
 import {
   loadSettings, saveSettings, applySettings,
@@ -94,6 +94,10 @@ const FIRST_BOOT = (() => {
 
 export default function App() {
   const route = useRoute();
+  // v0.19.0 — live route for the app-wide hotkey handler (its effect runs
+  // once, so the closure would otherwise capture the first route forever)
+  const routeRef = useRef(route);
+  routeRef.current = route;
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [query, setQuery] = useState("");
   const [booted, setBooted] = useState(false);
@@ -286,6 +290,20 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
         (document.querySelector(".search-box input") as HTMLInputElement | null)?.focus();
+        return;
+      }
+      // v0.19.0 — ULTRA EASY: Ctrl+, jumps to Settings from anywhere (the
+      // universal settings chord); Ctrl+O opens a media file on every screen
+      // EXCEPT the Player, which has its own Ctrl+O — the guard keeps the
+      // two same-target window listeners from opening two dialogs at once.
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        navigate("settings");
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === "o" || e.key === "O") && routeRef.current !== "player") {
+        e.preventDefault();
+        void openMediaFile().then((f) => { if (f?.path) openPathRef.current(f.path); });
         return;
       }
       if (e.altKey && /^[0-9]$/.test(e.key)) {

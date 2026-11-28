@@ -45,6 +45,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: "Video",
     keys: [
       { k: "F", d: "Fullscreen (Esc exits)" },
+      { k: "Double-click", d: "Fullscreen (video, both engines)" },
       { k: "A", d: "Cycle aspect ratio" },
       { k: "+ − *", d: "Zoom in / out / reset" },
       { k: "Z", d: "Rotate 90°" },
@@ -83,8 +84,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: "App-wide",
     keys: [
       { k: "Ctrl+K", d: "Focus search" },
+      { k: "Ctrl+O", d: "Open media file (every screen)" },
+      { k: "Ctrl+,", d: "Settings, from anywhere" },
       { k: "Alt+1…0", d: "Home → Settings screens" },
-      { k: "Ctrl+O", d: "Open media file (player)" },
     ],
   },
 ];

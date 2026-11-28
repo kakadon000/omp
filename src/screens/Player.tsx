@@ -187,6 +187,8 @@ export function Player({ settings }: { settings: Settings }) {
   } | null>(null);
   const [jumpOpen, setJumpOpen] = useState(false);
   const [takeover, setTakeover] = useState(0);
+  // v0.19.0 — ULTRA EASY: keep the player floating above every other window
+  const [onTop, setOnTop] = useState(false);
   const [queueOpen, setQueueOpen] = useState(true);
   // v0.15.0 — the WebView <video> can silently fail (HEVC/AC-3 on machines
   // where the native engine is down): black stage, zero feedback. This state
@@ -816,12 +818,28 @@ export function Player({ settings }: { settings: Settings }) {
     showOsd(next === 0 ? "Audio delay reset" : `Audio delay +${next}s`);
   };
 
-  // ---- fullscreen ------------------------------------------------------------
+  // ---- fullscreen + always-on-top -------------------------------------------
   const toggleFullscreen = () => {
     const el = stageRef.current?.closest(".player-wrap") as HTMLElement | null;
     if (!el) return;
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else el.requestFullscreen().catch(() => toast("Fullscreen blocked", "err"));
+  };
+
+  // v0.19.0 — ULTRA EASY: pin the player above every other window (music
+  // videos, tutorials, notes on the side). JS API, no native code; the
+  // capability rides in capabilities/default.json.
+  const toggleOnTop = async () => {
+    if (!isTauri) { toast("Always-on-top runs in the desktop app", "info"); return; }
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const next = !onTop;
+      await getCurrentWindow().setAlwaysOnTop(next);
+      setOnTop(next);
+      showOsd(next ? "Always on top: on" : "Always on top: off");
+    } catch {
+      toast("Could not change always-on-top", "err");
+    }
   };
 
   useEffect(() => {
@@ -1188,6 +1206,7 @@ export function Player({ settings }: { settings: Settings }) {
       { sep: true },
       { label: "Take snapshot", icon: "image", hint: "T", onClick: snapshot },
       { label: "Picture-in-picture", icon: "pip", onClick: () => void togglePip(), disabled: isMpv },
+      { label: onTop ? "Always on top: On" : "Always on top", icon: "pin", onClick: () => void toggleOnTop() },
       { label: fs ? "Exit fullscreen" : "Fullscreen", icon: fs ? "exitFullscreen" : "fullscreen", hint: "F", onClick: toggleFullscreen },
       { sep: true },
       { label: "Stats for nerds", icon: "info", hint: "I", onClick: () => setShowStats((s) => !s) },
@@ -1230,6 +1249,7 @@ export function Player({ settings }: { settings: Settings }) {
           className="player-stage"
           ref={stageRef}
           onContextMenu={(e) => { e.preventDefault(); stageMenu(e.clientX, e.clientY); }}
+          onDoubleClick={toggleFullscreen}
         >
           {isMpv ? null : (
             <video
@@ -1241,7 +1261,6 @@ export function Player({ settings }: { settings: Settings }) {
               data-aspect={aspect}
               style={{ transform: `scale(${zoom}) rotate(${rotation}deg)`, filter: filterStr }}
               onClick={togglePlay}
-              onDoubleClick={toggleFullscreen}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onTimeUpdate={(e) => {
@@ -1806,6 +1825,14 @@ export function Player({ settings }: { settings: Settings }) {
               <Icon name="pip" />
             </button>
           )}
+          <button
+            className={`icon-btn tip ${onTop ? "on" : ""}`}
+            data-tip="Always on top" data-tip-up
+            onClick={() => void toggleOnTop()}
+            aria-label="Always on top"
+          >
+            <Icon name="pin" />
+          </button>
           <button className="icon-btn tip" data-tip={fs ? "Exit fullscreen (F)" : "Fullscreen (F)"} data-tip-up onClick={toggleFullscreen} aria-label="Fullscreen">
             <Icon name={fs ? "exitFullscreen" : "fullscreen"} />
           </button>
