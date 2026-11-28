@@ -1,10 +1,10 @@
 import {
-  useCallback, useEffect, useRef, useState, useSyncExternalStore,
+  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
 } from "react";
 import { Icon } from "../components/Icon";
 import { toast } from "../components/Toast";
-import { openContextMenu } from "../components/ContextMenu";
-import { customMedia, loadProgress, saveProgress, pushHistory, type Settings } from "../lib/store";
+import { openContextMenu, type CtxItem } from "../components/ContextMenu";
+import { customMedia, loadProgress, loadSettings, saveProgress, pushHistory, type Settings } from "../lib/store";
 import { noteProgress as libNote, notePlay as libNotePlay } from "../lib/library";
 import { fmtTime, pct } from "../lib/format";
 import { invoke, isTauri, openMediaFile, openSubtitleFile, APP_VERSION } from "../lib/tauri";
@@ -13,10 +13,12 @@ import { robustSeek } from "../lib/media";
 import { engineStore, onMpvEvent, attachEngine, detachEngine, parseTracks } from "../lib/engine";
 import { audioStore, stopSession, type AudioState } from "../lib/audio";
 import { sleepTimer } from "../lib/sleep";
+// v0.17.0 — ULTRA: save-this-spot bookmarks
+import { listBookmarks, addBookmark, removeBookmark, clearBookmarks, type BM } from "../lib/bookmarks";
 import { addWatch } from "../lib/watchtime";
 import type { VideoItem } from "../lib/data";
 
-type MenuKind = "speed" | "subs" | "audio" | "sleep" | null;
+type MenuKind = "speed" | "subs" | "audio" | "sleep" | "chapters" | "bm" | null;
 type Aspect = "fit" | "fill" | "stretch" | "16:9" | "4:3";
 
 const ASPECTS: { id: Aspect; label: string }[] = [
@@ -92,6 +94,9 @@ export function Player({ settings }: { settings: Settings }) {
   const [osd, setOsd] = useState<{ id: number; msg: string } | null>(null);
   const [tracks, setTracks] = useState<{ id: number; type: string; title?: string; lang?: string; codec?: string; default?: boolean }[]>([]);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  // v0.17.0 — ULTRA: embedded chapters (mpv) + per-video bookmarks (all engines)
+  const [chapters, setChapters] = useState<{ title: string; time: number }[]>([]);
+  const [bookmarks, setBookmarks] = useState<BM[]>([]);
 
   const vid = queue.items[queue.index] ?? queue.items[0];
   const src = custom.url || vid.src;
@@ -101,6 +106,9 @@ export function Player({ settings }: { settings: Settings }) {
   // what the native engine opens: real file path for external files, else the
   // bundled sample (mpv resolves the basename against the app resources)
   const loadSrc = custom.path || custom.url || vid.src;
+  // v0.17.0 — bookmark identity: stable across sessions. Path for external
+  // files, library id for the built-in queue — never the blob/object URL.
+  const bmKey = custom.url ? (custom.path || `custom:${custom.name}`) : vid.id;
 
   const osdTimer = useRef(0);
   const lastLibNote = useRef(0);
@@ -137,6 +145,7 @@ export function Player({ settings }: { settings: Settings }) {
     setAudioDelay(0);
     setTracks([]);
     setDims(null);
+    setChapters([]);
     setVidErr(false);
     cueSnap.current = null;
     // v0.15.0 — stall watchdog: if the WebView can't even read the header
@@ -149,6 +158,11 @@ export function Player({ settings }: { settings: Settings }) {
     return () => clearTimeout(w);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src, vidRetry]);
+
+  // v0.17.0 — bookmarks follow the media identity
+  useEffect(() => {
+    setBookmarks(listBookmarks(bmKey));
+  }, [bmKey]);
 
   /* ---------------- native mpv engine lifecycle ---------------- */
 
@@ -164,7 +178,11 @@ export function Player({ settings }: { settings: Settings }) {
       const ok = await attachEngine(settings.hwAccel);
       if (!ok && !dead) {
         toast("Native engine unavailable — using WebView playback", "info");
+        return;
       }
+      // v0.17.0 — the persisted audio EQ (incl. Night) survives engine
+      // rebuilds: a fresh video attach resets `af` to flat, so re-stick it
+      void invoke("mpv_set_af", { preset: loadSettings().audioEq || "off" }).catch(() => {});
     })();
     return () => {
       dead = true;
@@ -248,6 +266,10 @@ export function Player({ settings }: { settings: Settings }) {
             id: t.id, type: t.type, title: t.title, lang: t.lang, codec: t.codec,
           })));
           setDims(e.vw ? { w: e.vw, h: e.vh } : null);
+          // v0.17.0 — embedded chapters ride the same event: one IPC per load
+          void invoke<{ chapters: { title: string; time: number }[] } | null>("mpv_chapters")
+            .then((s) => setChapters(Array.isArray(s?.chapters) ? s.chapters : []))
+            .catch(() => setChapters([]));
           break;
         }
         case "pause":
@@ -571,6 +593,57 @@ export function Player({ settings }: { settings: Settings }) {
     }
   };
 
+  // ---- chapters (v0.17.0 — embedded MKV/MP4 chapters, mpv engine) ----------
+  const curChapter = useMemo(() => {
+    let idx = -1;
+    for (let i = 0; i < chapters.length; i++) {
+      if (chapters[i].time <= time + 0.05) idx = i;
+      else break;
+    }
+    return idx;
+  }, [chapters, time]);
+
+  const chapterTo = (idx: number) => {
+    const c = chapters[idx];
+    if (!c || isLive) return;
+    doSeek(c.time);
+    showOsd(`Chapter ${idx + 1}${c.title ? ` · ${c.title}` : ""}`);
+  };
+
+  const nextChapter = () => {
+    if (!chapters.length || isLive) return;
+    const idx = chapters.findIndex((c) => c.time > time + 0.5);
+    if (idx >= 0) chapterTo(idx);
+    else showOsd("No more chapters");
+  };
+
+  const prevChapter = () => {
+    if (!chapters.length || isLive) return;
+    // VLC rule: a few seconds in → back to the chapter's own start; deeper
+    // than that → to the previous chapter
+    if (curChapter >= 0 && time - chapters[curChapter].time > 3) chapterTo(curChapter);
+    else if (curChapter > 0) chapterTo(curChapter - 1);
+    else { doSeek(0); showOsd("Chapter 1"); }
+  };
+
+  // ---- bookmarks (v0.17.0 — save-this-spot pins, all engines) --------------
+  const addBm = () => {
+    if (isLive) { showOsd("Bookmarks off on live streams"); return; }
+    const b = addBookmark(bmKey, time);
+    setBookmarks((bs) => [...bs.filter((x) => x.at !== b.at), b].sort((x, y) => x.t - y.t));
+    showOsd(`Bookmark ${fmtTime(time)}`);
+    toast(`Bookmark added at ${fmtTime(time)}`, "ok");
+  };
+  const delBm = (at: number) => {
+    removeBookmark(bmKey, at);
+    setBookmarks((bs) => bs.filter((b) => b.at !== at));
+  };
+  const clearBms = () => {
+    clearBookmarks(bmKey);
+    setBookmarks([]);
+    showOsd("Bookmarks cleared");
+  };
+
   // ---- subtitle delay (cue shifting on web, native sub-delay on mpv) --------
   const bumpSubDelay = (d: number) => {
     if (isMpv) {
@@ -782,6 +855,7 @@ export function Player({ settings }: { settings: Settings }) {
     if (ctrl && k === "ArrowLeft") { eat(); seekBy(-60, "−60s"); return; }
     if (e.altKey && (k === "j" || k === "J")) { eat(); bumpAudioDelay(-0.5); return; }
     if (e.altKey && (k === "k" || k === "K")) { eat(); bumpAudioDelay(0.5); return; }
+    if (ctrl && (k === "b" || k === "B")) { eat(); addBm(); return; }
     if (ctrl || e.altKey) return; // never hijack browser combos
     if (k === "?") return; // App-level overlay
 
@@ -829,6 +903,8 @@ export function Player({ settings }: { settings: Settings }) {
       case ".": eat(); seekBy(1 / 30); break;
       case "Home": eat(); doSeek(0); break;
       case "End": eat(); doSeek(Math.max(0, (dur || 0) - 0.1)); break;
+      case "PageUp": eat(); prevChapter(); break;
+      case "PageDown": eat(); nextChapter(); break;
       case "Escape": setAdjustOpen(false); break;
       default:
         if (/^[0-9]$/.test(k)) {
@@ -888,6 +964,27 @@ export function Player({ settings }: { settings: Settings }) {
           { label: "Back 60s", hint: "Ctrl ←", onClick: () => seekBy(-60, "−60s") },
           { sep: true },
           { label: "Jump to time…", hint: "Ctrl+G", onClick: () => setJumpOpen(true) },
+        ],
+      },
+      ...(chapters.length > 0 ? [{
+        label: "Chapters", icon: "book",
+        sub: chapters.map((c, i) => ({
+          label: `${i + 1}. ${c.title || `Chapter ${i + 1}`} · ${fmtTime(c.time)}`,
+          checked: i === curChapter,
+          onClick: () => chapterTo(i),
+        })),
+      }] : []),
+      {
+        label: "Bookmarks", icon: "bookmark",
+        sub: [
+          { label: `Add bookmark at ${fmtTime(time)}`, hint: "Ctrl+B", onClick: addBm, disabled: isLive },
+          ...(bookmarks.length > 0
+            ? bookmarks.map((b) => ({
+                label: `Jump to ${fmtTime(b.t)}`, icon: "clock",
+                onClick: () => doSeek(b.t),
+              }))
+            : []),
+          ...(bookmarks.length > 0 ? [{ label: "Clear bookmarks", icon: "trash", danger: true, onClick: clearBms }] : []),
         ],
       },
       { sep: true },
@@ -1165,6 +1262,10 @@ export function Player({ settings }: { settings: Settings }) {
               <div>Buffered&nbsp;&nbsp;&nbsp;{isMpv ? "native demuxer" : `${Math.round(bufferedPct)}%`}</div>
               {quality && <div>Frames&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{quality.totalVideoFrames} decoded · {quality.droppedVideoFrames} dropped</div>}
               <div>Loop&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{loopA !== null ? `A-B (${fmtTime(loopA)}–${fmtTime(loopB ?? dur)})` : queue.repeat}</div>
+              {curChapter >= 0 && chapters[curChapter] && (
+                <div>Chapter&nbsp;&nbsp;&nbsp;&nbsp;{curChapter + 1} / {chapters.length}{chapters[curChapter].title ? ` · ${chapters[curChapter].title}` : ""}</div>
+              )}
+              <div>Bookmarks&nbsp;&nbsp;{bookmarks.length}</div>
               {sleep.mode !== "off" && <div>Sleep&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{sleepTimer.label()}</div>}
               <div className="stats-src">{loadSrc}</div>
             </div>
@@ -1312,6 +1413,23 @@ export function Player({ settings }: { settings: Settings }) {
               onBlur={commitSeek}
               aria-label="Seek"
             />
+            {/* v0.17.0 — chapter ticks + bookmark dots ride the seek bar */}
+            {chapters.length > 0 && dur > 0 && chapters.map((c, i) => (
+              <span
+                key={`ch${i}`}
+                className="seek-tick"
+                style={{ left: `${pct(c.time, dur)}%` }}
+                title={c.title || `Chapter ${i + 1}`}
+              />
+            ))}
+            {bookmarks.length > 0 && dur > 0 && bookmarks.map((b) => (
+              <span
+                key={`bm${b.at}`}
+                className="seek-bm"
+                style={{ left: `${pct(b.t, dur)}%` }}
+                title={`Bookmark ${fmtTime(b.t)}`}
+              />
+            ))}
             {hoverPct !== null && dur > 0 && (
               <div className="seek-preview" style={{ left: `${hoverPct}%` }}>
                 {fmtTime((hoverPct / 100) * dur)}
@@ -1331,6 +1449,12 @@ export function Player({ settings }: { settings: Settings }) {
           <button className="icon-btn" onClick={() => nextVideo(true)} aria-label="Next (N)"><Icon name="next" /></button>
           <button className="icon-btn tip" data-tip="Frame back (,)" onClick={() => seekBy(-1 / 30)} aria-label="Frame back"><Icon name="stepB" /></button>
           <button className="icon-btn tip" data-tip="Frame forward (.)" onClick={() => seekBy(1 / 30)} aria-label="Frame forward"><Icon name="stepF" /></button>
+          {chapters.length > 0 && (
+            <>
+              <button className="icon-btn tip" data-tip="Previous chapter (PageUp)" onClick={prevChapter} aria-label="Previous chapter"><Icon name="chPrev" /></button>
+              <button className="icon-btn tip" data-tip="Next chapter (PageDown)" onClick={nextChapter} aria-label="Next chapter"><Icon name="chNext" /></button>
+            </>
+          )}
           <button className={`icon-btn tip ${loopA !== null ? "on" : ""}`} data-tip="A-B loop (B)" onClick={abLoop} aria-label="A-B loop"><Icon name="repeat" /></button>
           <button
             className={`icon-btn tip ${queue.repeat !== "off" ? "on" : ""}`}
@@ -1487,6 +1611,72 @@ export function Player({ settings }: { settings: Settings }) {
                   <button className="menu-item" onClick={() => toast("Multi-track audio lives on the mpv engine — switch in Settings", "info")}>
                     <span className="grow">External audio…</span>
                   </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* v0.17.0 — chapters (embedded, mpv engine) */}
+          {chapters.length > 0 && (
+            <div className="menu-wrap">
+              <button
+                className="icon-btn tip"
+                data-tip="Chapters (PageUp/PageDown)" data-tip-up
+                onClick={() => setMenu(menu === "chapters" ? null : "chapters")}
+                aria-label="Chapters"
+              >
+                <Icon name="book" />
+              </button>
+              {menu === "chapters" && (
+                <div className="menu up menu-scroll" onMouseLeave={() => setMenu(null)}>
+                  {chapters.map((c, i) => (
+                    <button key={i} className={`menu-item ${i === curChapter ? "sel" : ""}`} onClick={() => { chapterTo(i); setMenu(null); }}>
+                      <span className="grow">{c.title || `Chapter ${i + 1}`}</span>
+                      <span className="kbd">{fmtTime(c.time)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* v0.17.0 — bookmarks (save-this-spot pins) */}
+          <div className="menu-wrap">
+            <button
+              className={`icon-btn tip ${bookmarks.length > 0 ? "on" : ""}`}
+              data-tip="Bookmarks (Ctrl+B)" data-tip-up
+              onClick={() => setMenu(menu === "bm" ? null : "bm")}
+              aria-label="Bookmarks"
+            >
+              <Icon name="bookmark" />
+            </button>
+            {menu === "bm" && (
+              <div className="menu up menu-scroll" onMouseLeave={() => setMenu(null)}>
+                <button className="menu-item" onClick={() => { addBm(); setMenu(null); }}>
+                  <span className="grow">Add at {fmtTime(time)}</span><span className="kbd">Ctrl+B</span>
+                </button>
+                {bookmarks.length > 0 && <div className="menu-sep" />}
+                {bookmarks.map((b) => (
+                  <button key={b.at} className="menu-item" onClick={() => { doSeek(b.t); setMenu(null); }}>
+                    <Icon name="bookmark" size={13} />
+                    <span className="grow">{fmtTime(b.t)}</span>
+                    <span
+                      className="icon-btn sm"
+                      role="button"
+                      aria-label="Remove bookmark"
+                      onClick={(e) => { e.stopPropagation(); delBm(b.at); }}
+                    >
+                      <Icon name="close" size={12} />
+                    </span>
+                  </button>
+                ))}
+                {bookmarks.length > 0 && (
+                  <>
+                    <div className="menu-sep" />
+                    <button className="menu-item" onClick={() => { clearBms(); setMenu(null); }}>
+                      <span className="grow">Clear all</span>
+                    </button>
+                  </>
                 )}
               </div>
             )}

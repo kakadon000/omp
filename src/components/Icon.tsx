@@ -85,6 +85,11 @@ const P: Record<string, React.ReactNode> = {
   pin: <path d="M9 4.5h6M12 4.5V10c0 2 3 3 3 5.5v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-1c0-2.5 3-3.5 3-5.5" transform="translate(0 1.5)" />,
   external: <path d="M14 4.5h5.5V10M19.5 4.5 11 13M9 6H6.5C5.4 6 4.5 6.9 4.5 8v9.5c0 1.1.9 2 2 2H16c1.1 0 2-.9 2-2V15" />,
   database: <><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8" /><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8" /></>,
+  // v0.17.0 — ULTRA: chapters + bookmarks
+  bookmark: <path d="M6.8 4.5h10.4c.4 0 .8.3.8.8V20l-6-3.5L6 20V5.3c0-.5.4-.8.8-.8Z" />,
+  book: <><path d="M4.5 6A2.5 2.5 0 0 1 7 3.5h5V19H7a2.5 2.5 0 0 0-2.5 2.5V6Z" /><path d="M19.5 6A2.5 2.5 0 0 0 17 3.5h-5V19h5a2.5 2.5 0 0 1 2.5 2.5V6Z" /></>,
+  chPrev: <><path d="M11.5 7 6.5 12l5 5" /><path d="M17.5 7l-5 5 5 5" /></>,
+  chNext: <><path d="m12.5 7 5 5-5 5" /><path d="m6.5 7 5 5-5 5" /></>,
 };
 
 export type IconName = keyof typeof P;

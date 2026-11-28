@@ -28,6 +28,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { k: "0–9", d: "Jump to 0–90%" },
       { k: "Home End", d: "Start / end" },
       { k: "Ctrl+G", d: "Jump to time…" },
+      { k: "PgUp PgDn", d: "Previous / next chapter" },
     ],
   },
   {
@@ -61,6 +62,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: "Loop & queue",
     keys: [
       { k: "B", d: "A-B loop: set A → B → off" },
+      { k: "Ctrl+B", d: "Bookmark this moment" },
       { k: "Shift+L", d: "Loop: off → all → one" },
       { k: "R", d: "Shuffle" },
       { k: "Q", d: "Show / hide queue" },

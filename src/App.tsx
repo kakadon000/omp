@@ -23,18 +23,21 @@ import { parseOmpTheme } from "./lib/theme";
 import { Home } from "./screens/Home";
 import { Player } from "./screens/Player";
 import { Music, NowPlayingBar } from "./screens/Music";
-import { Gallery } from "./screens/Gallery";
-import { Editor } from "./screens/Editor";
-import { Downloader } from "./screens/Downloader";
-// Online screen is code-split (bundled ≠ loaded: iframes + search UI only
-// download when first visited)
+// v0.17.0 — ULTRA: STARTUP OPTIMIZATION. The boot path stays eager (Home,
+// Player, Music — the first screen + the engine), but every other screen is
+// code-split: bundled ≠ loaded. The Editor alone is a thousand lines the
+// boot used to parse for nothing. Rejections land in ScreenBoundary with a
+// retry, exactly like the lazy Online chunk since v0.14.1.
 const Online = lazy(() =>
   import("./screens/Online").then((m) => ({ default: m.Online })),
 );
-import { WidgetPage } from "./screens/Widget";
-import { Library } from "./screens/Library";
-import { Themes } from "./screens/Themes";
-import { Settings as SettingsScreen } from "./screens/Settings";
+const Gallery = lazy(() => import("./screens/Gallery").then((m) => ({ default: m.Gallery })));
+const Editor = lazy(() => import("./screens/Editor").then((m) => ({ default: m.Editor })));
+const Downloader = lazy(() => import("./screens/Downloader").then((m) => ({ default: m.Downloader })));
+const WidgetPage = lazy(() => import("./screens/Widget").then((m) => ({ default: m.WidgetPage })));
+const Library = lazy(() => import("./screens/Library").then((m) => ({ default: m.Library })));
+const Themes = lazy(() => import("./screens/Themes").then((m) => ({ default: m.Themes })));
+const SettingsScreen = lazy(() => import("./screens/Settings").then((m) => ({ default: m.Settings })));
 
 // v0.15.10 — THE WITNESS ROUND: React-side breadcrumbs. The window can be
 // presenting nothing while the page runs fine — the only channel that always
@@ -49,18 +52,18 @@ const bc = (n: string) => {
   } catch { /* never let a witness kill the app */ }
 };
 
-// v0.14.1 — the lazy Online chunk (iframes + search UI) failed to load once →
-// the Suspense fallback ("Loading online…") used to sit there forever. React
-// routes lazy-load rejections to the nearest error boundary — this one gives
-// the user a retry instead of an eternal spinner.
-class OnlineBoundary extends Component<{ children: ReactNode }, { err: boolean }> {
+// v0.14.1 — a lazy screen chunk failed to load once → the Suspense fallback
+// ("Loading…") sat there forever. React routes lazy-load rejections to the
+// nearest error boundary — this one gives the user a retry instead of an
+// eternal spinner. v0.17.0: ALL non-boot screens ride this boundary.
+class ScreenBoundary extends Component<{ children: ReactNode }, { err: boolean }> {
   state = { err: false };
   static getDerivedStateFromError() { return { err: true }; }
   render() {
     if (this.state.err) {
       return (
         <div className="empty" style={{ padding: 80 }}>
-          <div className="t">Online failed to load</div>
+          <div className="t">This screen failed to load</div>
           <div style={{ fontSize: 12.5, color: "var(--text-3)", margin: "8px 0 14px" }}>
             The screen module didn't arrive — usually a one-off.
           </div>
@@ -371,18 +374,27 @@ export default function App() {
 
   const hideSidebar = route === "player" && vidPlaying && settings.autoHideSidebar !== false;
 
+  // v0.17.0 — lazy screens get a load fallback + the retry boundary
+  const gated = (node: ReactNode, label: string) => (
+    <ScreenBoundary>
+      <Suspense fallback={<div className="empty" style={{ padding: 80 }}><div className="t">Loading {label}…</div></div>}>
+        {node}
+      </Suspense>
+    </ScreenBoundary>
+  );
+
   const screen = useMemo(() => {
     switch (route) {
       case "player": return <Player settings={settings} />;
       case "music": return <Music query={query} />;
-      case "gallery": return <Gallery query={query} />;
-      case "editor": return <Editor settings={settings} />;
-      case "online": return <OnlineBoundary><Suspense fallback={<div className="empty" style={{ padding: 80 }}><div className="t">Loading online…</div></div>}><Online query={query} /></Suspense></OnlineBoundary>;
-      case "downloads": return <Downloader />;
-      case "widget": return <WidgetPage />;
-      case "library": return <Library query={query} />;
-      case "themes": return <Themes settings={settings} update={update} />;
-      case "settings": return <SettingsScreen settings={settings} update={update} />;
+      case "gallery": return gated(<Gallery query={query} />, "Gallery");
+      case "editor": return gated(<Editor settings={settings} />, "Editor");
+      case "online": return gated(<Online query={query} />, "online");
+      case "downloads": return gated(<Downloader />, "Downloads");
+      case "widget": return gated(<WidgetPage />, "Widget");
+      case "library": return gated(<Library query={query} />, "Library");
+      case "themes": return gated(<Themes settings={settings} update={update} />, "Themes");
+      case "settings": return gated(<SettingsScreen settings={settings} update={update} />, "Settings");
       default: return <Home query={query} />;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

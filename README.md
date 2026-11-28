@@ -28,6 +28,33 @@ distinctive, not into reinventing video decoding.
   you pick**, ten one-tap presets, themes that travel as `.omptheme` files,
   adjustable transparency, Reduced Effects for low-end PCs.
 
+## What's new in v0.17.0 — ULTRA (features on top of the fix)
+
+The boot is honest, the window renders — so this release goes back to
+making the PLAYER better. The biggest capability drop OMP has ever had:
+
+- **Chapters** — embedded MKV/MP4 chapters surface everywhere on the
+  native engine: a chapter list in the control bar, **PageUp/PageDown**
+  to skip between chapters, ticks on the seek bar, chapter names in the
+  OSD and in Stats for nerds.
+- **Bookmarks** — press **Ctrl+B** to pin the exact moment of any video.
+  The bookmark menu jumps with one tap, dots ride the seek bar, and
+  everything persists per video between sessions — on both engines.
+- **Night mode** — a new **Night** audio preset (EBU R128 loudness
+  normalization) tames explosions and keeps whispers audible. Settings →
+  Audio equalizer, music and video alike — and the persisted preset now
+  survives engine rebuilds, so it stays stuck to video sessions too.
+- **Faster boot** — every non-boot screen (Editor, Gallery, Library,
+  Settings, Online, Downloader, Themes, Widget) is now code-split. The
+  app used to parse all of them before first paint; now only Home +
+  Player + Music + the engine load at startup, heavy screens stream in
+  on first visit behind a retry boundary.
+- **Faster seeking** — the native engine's demuxer cache now keeps 15 s
+  of media in memory (128 MiB cap) instead of the 1-second default:
+  arrow-key seeks hit instantly, flaky streams ride out hiccups.
+- JS payload now targets **ES2022 natively** for WebView2 and ships the
+  React stack as a separate vendor chunk.
+
 ## What's new in v0.16.0 — THE HONEST WINDOW (the fix ships, not the probe)
 
 The witness verdict came in from every machine class: the window OMP was

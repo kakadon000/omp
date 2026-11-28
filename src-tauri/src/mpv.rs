@@ -805,6 +805,15 @@ pub fn mpv_attach(app: AppHandle, hwdec: Option<String>, show: Option<bool>) -> 
             ("audio-file-auto", "fuzzy".into()),
             ("terminal", "no".into()),
             ("msg-level", "all=warn".into()),
+            // v0.17.0 — ULTRA: DEMUXER CACHE TUNING. mpv's default readahead
+            // is a single second of media, so every arrow-key seek re-reads
+            // from disk and network streams stall. A 15-second window keeps
+            // seeks instant and survives brief hiccups; the caps keep the
+            // memory honest (128 MiB forward, 32 MiB back) even on 4K remuxes.
+            ("cache", "yes".into()),
+            ("demuxer-readahead-secs", "15".into()),
+            ("demuxer-max-bytes", "128MiB".into()),
+            ("demuxer-max-back-bytes", "32MiB".into()),
         ];
         if let Some(p) = &ytdlp {
             let fwd = p.to_string_lossy().replace('\\', "/");
@@ -1246,6 +1255,10 @@ pub fn mpv_set_af(preset: String) -> bool {
         "vocal" => "equalizer=f=900:t=q:w=1.6:g=3,equalizer=f=2800:t=q:w=1.8:g=2.5",
         "treble" => "treble=g=5:f=9000:w=0.6",
         "rock" => "bass=g=4:f=120:w=0.8,treble=g=3:f=6500:w=0.6",
+        // v0.17.0 — NIGHT: EBU R128 loudness normalization. Quiet-night mode:
+        // whispers stay audible, explosions stop waking the house. One-pass
+        // loudnorm at a conservative target — no dynamic-range destruction.
+        "night" => "loudnorm=I=-18:TP=-1.5:LRA=9",
         _ => "", // "off" → flat (clears the chain)
     };
     with_instance(|inst, a| unsafe {
@@ -1346,6 +1359,58 @@ pub fn mpv_snapshot() -> Option<String> {
         command(a, inst.h.0, &["screenshot-to-file", &target, "subtitles"]).is_ok()
     })?;
     Some(target)
+}
+
+// v0.17.0 — ULTRA: CHAPTERS. MKV/MP4 embedded chapter lists surface to the
+// Player: menu, PageUp/PageDown navigation, ticks on the seek bar.
+// mpv_get_property_string renders node-typed properties (chapter-list is an
+// array of {title, time}) as JSON — parse and ship it. `chapter` is the
+// 0-based current index (or "-1" when none/no file).
+#[derive(Serialize)]
+pub struct ChapterInfo {
+    pub title: String,
+    pub time: f64,
+}
+
+#[derive(Serialize)]
+pub struct ChaptersState {
+    pub chapters: Vec<ChapterInfo>,
+    pub current: i64,
+}
+
+#[tauri::command]
+pub fn mpv_chapters() -> Option<ChaptersState> {
+    with_instance(|inst, a| unsafe {
+        let h = inst.h.0;
+        let list_json = get_prop_string(a, h, "chapter-list").unwrap_or_default();
+        let current = get_prop_string(a, h, "chapter")
+            .unwrap_or_default()
+            .parse()
+            .unwrap_or(-1);
+        let mut chapters: Vec<ChapterInfo> = Vec::new();
+        if !list_json.is_empty() {
+            if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&list_json) {
+                for c in arr {
+                    let title = c
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let time = c.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    chapters.push(ChapterInfo { title, time });
+                }
+            }
+        }
+        ChaptersState { chapters, current }
+    })
+}
+
+#[tauri::command]
+pub fn mpv_set_chapter(idx: i64) -> bool {
+    with_instance(|inst, a| unsafe {
+        set_prop_string(a, inst.h.0, "chapter", &idx.to_string())
+    })
+    .unwrap_or(false)
 }
 
 /* ------------------------------------------------------------------ */

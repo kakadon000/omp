@@ -15,7 +15,9 @@ export type Settings = {
   engine: "auto" | "mpv" | "web";
   defaultSpeed: number;
   seekStep: number;
-  audioEq: "off" | "bass" | "vocal" | "treble" | "rock"; // v0.10.1 — mpv `af` preset
+  // v0.10.1 — mpv `af` preset; v0.17.0 adds "night" (EBU R128 loudnorm —
+  // quiet-night listening: whispers audible, explosions tamed)
+  audioEq: "off" | "bass" | "vocal" | "treble" | "rock" | "night";
   sidebarRail: boolean;
   autoHideSidebar: boolean;
   bgPlayback: boolean; // v0.6.1 — persisted, was a lossy useState before

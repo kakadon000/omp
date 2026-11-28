@@ -1168,6 +1168,8 @@ pub fn run() {
             mpv::mpv_sub_add,
             mpv::mpv_set_track,
             mpv::mpv_snapshot,
+            mpv::mpv_chapters,
+            mpv::mpv_set_chapter,
             mpv::mpv_stats,
             mpv::mpv_retest,
             library::library_add_folder,

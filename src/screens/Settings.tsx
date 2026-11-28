@@ -574,7 +574,7 @@ export function Settings({ settings, update }: { settings: SettingsShape; update
             </div>
           </div>
           <div className="seg">
-            {([["off", "Flat"], ["bass", "Bass"], ["vocal", "Vocal"], ["treble", "Treble"], ["rock", "Rock"]] as const).map(([id, label]) => (
+            {([["off", "Flat"], ["bass", "Bass"], ["vocal", "Vocal"], ["treble", "Treble"], ["rock", "Rock"], ["night", "Night"]] as const).map(([id, label]) => (
               <button
                 key={id}
                 className={settings.audioEq === id ? "on" : ""}
