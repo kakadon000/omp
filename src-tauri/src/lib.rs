@@ -213,7 +213,7 @@ pub(crate) static CRASHED_LAST: AtomicBool = AtomicBool::new(false);
 /// handle: SetIsVisible(true) + SetBounds(client rect). This is the
 /// controller rule made physical.
 #[cfg(windows)]
-fn reassert_webview_composition(w: &tauri::WebviewWindow) {
+pub(crate) fn reassert_webview_composition(w: &tauri::WebviewWindow) {
     let Ok(size) = w.inner_size() else { return };
     let _ = w.with_webview(move |plat| {
         let controller = plat.controller();
@@ -1351,26 +1351,37 @@ pub fn run() {
             // safe). SAFE_MODE keeps its meaning through SAFE_VIDEO (mpv
             // WARP), the reduced-glass CSS class and these rungs.
             // ============================================================
+            // v0.16.0 — THE HONEST WINDOW (hoisted out of build_rung: the
+            // boot now reads it for the ladder, the materials and the log).
+            // For fifteen releases the main window was born HIDDEN, frameless
+            // and — on the default rung — transparent, shown only after the
+            // boot handshake; and the witness era graded that costume FLAT on
+            // EVERY machine class (CI VMs AND real PCs): the webview renders,
+            // the window shows nothing. The suspect styles share one body:
+            // hidden creation, transparency, framelessness, DWM materials.
+            // So the DEFAULT profile is now the most vanilla surface Windows
+            // can draw — born VISIBLE, opaque, natively decorated, no
+            // material, no shadow tricks — the same costume as every plain
+            // app window that provably renders everywhere. The handshake
+            // stays (it still gates readiness), but it no longer controls
+            // the user's first sight of the app: the window and its static
+            // boot hero are on screen from the first second. The whole glass
+            // architecture (rungs 1-4, hidden-until-handshake, Mica) stays
+            // available behind OMP_GLASS=1; OMP_VANILLA_SHOW=1 remains a
+            // force-vanilla alias.
+            let vanilla = std::env::var("OMP_VANILLA_SHOW")
+                .map(|v| v == "1")
+                .unwrap_or(false)
+                || !std::env::var("OMP_GLASS")
+                    .map(|v| v == "1")
+                    .unwrap_or(false);
             let build_rung = |app: &tauri::App, rung: u8| -> Result<tauri::WebviewWindow, tauri::Error> {
                 // rung 1: the full glass profile
                 // rung 2: no shadow
                 // rung 3: no transparency — plain opaque frameless window
                 // rung 4: native decorations — the most vanilla surface
-                // v0.15.10 — THE VANILLA LEVER (OMP_VANILLA_SHOW=1). The
-                // disease now hits every machine, so the bisect runs on the
-                // CI runner itself. Suspect #1: the hidden-until-handshake
-                // pattern — WebView2 controllers born into a HIDDEN window
-                // can decide the surface is not worth presenting before the
-                // window ever shows. This lever flips the ONE thing every
-                // rung shares: the window is created VISIBLE, opaque,
-                // decorated — the boot handshake becomes a formality (the
-                // splash and the static hero still cover the visual gap).
-                // The smoke gate's L12 launches this cell; if pixels appear
-                // here while every rung stays flat, the poison is the
-                // hidden creation pattern and the fix is architectural.
-                let vanilla = std::env::var("OMP_VANILLA_SHOW")
-                    .map(|v| v == "1")
-                    .unwrap_or(false);
+                // v0.15.10 — the vanilla lever, the DEFAULT since v0.16.0:
+                // `vanilla` is captured from the hoisted definition above.
                 let transp = rung <= 2 && !plain_window && !vanilla;
                 let mut b = tauri::WebviewWindowBuilder::new(
                     app,
@@ -1415,16 +1426,27 @@ pub fn run() {
             // feature; a sticky rung < 3 is ignored under safe mode and the
             // opaque rung re-wins (and is re-saved) this boot.
             let safe_gfx = SAFE_MODE.load(Ordering::Relaxed);
-            let mut rungs: Vec<u8> = match saved_rung {
-                Some(r) if !(safe_gfx && r < 3) => {
-                    bootlog::log(&apph, "boot", &format!("sticky window profile: rung {r} (ui.winrung)"));
-                    vec![r]
+            let mut rungs: Vec<u8> = if vanilla {
+                // v0.16.0 — the honest window is ONE profile: rung-4
+                // semantics (opaque, decorated) for every machine. No
+                // ladder, no sticky memory — a plain window cannot
+                // escalate into a fancier one, and a stale ui.winrung
+                // left by an older release is simply retired here.
+                bootlog::log(&apph, "boot", "THE HONEST WINDOW: born visible, opaque, decorated, no material — the glass architecture sleeps unless OMP_GLASS=1");
+                vec![4]
+            } else {
+                match saved_rung {
+                    Some(r) if !(safe_gfx && r < 3) => {
+                        bootlog::log(&apph, "boot", &format!("sticky window profile: rung {r} (ui.winrung)"));
+                        vec![r]
+                    }
+                    _ => vec![1, 2, 3, 4],
                 }
-                _ => vec![1, 2, 3, 4],
             };
             // the sticky profile is tried first; if IT fails this time, fall
-            // through the whole ladder before giving up
-            if saved_rung.is_some() {
+            // through the whole ladder before giving up (glass mode only —
+            // the honest window has no ladder to fall through)
+            if saved_rung.is_some() && !vanilla {
                 rungs.extend((1u8..=4).filter(|r| Some(*r) != saved_rung));
             }
             if safe_gfx {
@@ -1486,7 +1508,7 @@ pub fn run() {
                     // v0.15.3 — plain-window mode skips DWM materials entirely;
                     // v0.15.5 — ladder rungs 3/4 built an OPAQUE window, so the
                     // material must be skipped for them too
-                    if win_rung <= 2 && !plain_window {
+                    if win_rung <= 2 && !plain_window && !vanilla {
                         apply_effect(&w, mica);
                     }
                 }

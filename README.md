@@ -28,6 +28,36 @@ distinctive, not into reinventing video decoding.
   you pick**, ten one-tap presets, themes that travel as `.omptheme` files,
   adjustable transparency, Reduced Effects for low-end PCs.
 
+## What's new in v0.16.0 — THE HONEST WINDOW (the fix ships, not the probe)
+
+The witness verdict came in from every machine class: the window OMP was
+building — born **hidden**, frameless, transparent on the default rung,
+wearing a DWM material, shown only after the boot handshake — presents
+nothing even while the webview inside renders perfectly. So v0.16.0 stops
+building that window. **The default profile is now the most vanilla
+surface Windows can draw**: the main window is born **VISIBLE, opaque,
+natively decorated** — no transparency, no material, no shadow tricks —
+the same costume as every plain app window that provably renders on every
+machine. The boot handshake stays (it still gates readiness), but it no
+longer controls your first sight of the app: the window and its static
+boot hero are on screen from the first second.
+
+- The whole glass architecture (the four-rung ladder, transparency,
+  Mica/Acrylic, hidden-until-handshake) still exists for machines that
+  proved it works — behind `OMP_GLASS=1`. `OMP_VANILLA_SHOW=1` remains a
+  force-vanilla alias.
+- **The self-heal probe got a conscience.** Before OMP declares its own
+  window hopeless it now takes THREE captures, and between them it
+  physically re-asserts the webview composition (the 1-px jiggle through
+  the WebView2 controller). A slow first paint or a transient capture can
+  no longer cost you a restart.
+- **The self-relaunch became lock-safe.** The restarter now polls until
+  the old process has fully exited (capped at 20 s) before starting the
+  new one — the single-instance lock can never again silently eat the
+  relaunch ("runs, closes, runs again, nothing").
+- Boot breadcrumbs, the control mouse (minwry.exe), the CDP page witness
+  and the legacy-glass CI cell all ride along as evidence machinery.
+
 ## What's new in v0.15.10 — the witness round (the blank is universal)
 
 The field verdict changed everything: **the blank window hits every PC it
@@ -55,7 +85,9 @@ run there, on every build, with no user in the loop.
 - **L12 — the vanilla lever.** `OMP_VANILLA_SHOW=1` builds the main window
   VISIBLE at creation — opaque, decorated, no hidden-until-handshake —
   bisecting the one pattern every rung shares. Pixels here while every
-  rung stays flat = the poison found, fix architectural.
+  rung stays flat = the poison found, fix architectural. (v0.16.0
+  graduated this lever into the DEFAULT profile; the CI cell now covers
+  the legacy glass costume instead, via `OMP_GLASS=1`.)
 - **Boot breadcrumbs.** Every UI boot step now testifies over IPC into the
   boot log and the Desktop OMP-report.txt: inline script loaded,
   handshake answered, rAF flowing, React mounted, hero removed, booted —

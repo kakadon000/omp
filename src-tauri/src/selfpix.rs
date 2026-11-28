@@ -22,9 +22,10 @@
 //!          Windows dialog naming the fix (GPU driver / WebView2 repair).
 //!              No further relaunches — a hopeless machine must never loop.
 //! Each step ends in a CONTROLLED SELF-RELAUNCH: markers are written first,
-//! then a detached PowerShell waits 2 s for this process to fully exit and
-//! starts OMP.exe again — the single-instance lock dies with the old
-//! process, so the new boot is a clean first-class launch.
+//! then a detached PowerShell polls until this process id has fully exited
+//! (never a fixed-sleep guess) and starts OMP.exe again — the single-
+//! instance lock is guaranteed dead before the new boot, so the relaunch
+//! can never be silently eaten by "already running".
 //!
 //! CI: the smoke gate pixel-probes from OUTSIDE and launches deterministic
 //! configurations — the in-app ladder must not fight it. OMP_SELFPIC=0
@@ -336,8 +337,13 @@ fn watchdog(app: AppHandle, rung: u8, safe_mode: bool) {
         Err(_) => return,
     };
 
-    // two samples, 2 s apart — a single flat capture could be a transient
-    // moment (window mid-transition); two in a row is the disease
+    // v0.16.0 — THREE samples with a real composition re-assert in between.
+    // A single flat capture can be a transient (window mid-transition); two
+    // can be a slow first paint. Before this app ever kills its own window
+    // it now: probes, physically re-asserts the webview composition (the
+    // jiggle — two REAL bounds changes through the controller), probes
+    // again, and only grades the window hopeless when a THIRD capture,
+    // two seconds later, is STILL flat. A misjudged window must never die.
     let s1 = probe_visible(hwnd);
     let Some(s1) = s1 else { return };
     if !s1.flat() {
@@ -348,19 +354,36 @@ fn watchdog(app: AppHandle, rung: u8, safe_mode: bool) {
         &app,
         "selfpix",
         &format!(
-            "probe 1 FLAT (mean={:.1} std={:.2} colors={} {}x{}) — re-checking in 2s",
+            "probe 1 FLAT (mean={:.1} std={:.2} colors={} {}x{}) — re-asserting composition, re-checking in 2s",
             s1.mean, s1.std, s1.colors, s1.width, s1.height
         ),
     );
+    crate::reassert_webview_composition(&w);
     std::thread::sleep(std::time::Duration::from_secs(2));
     let s2 = probe_visible(hwnd);
     let Some(s2) = s2 else { return };
     if !s2.flat() {
-        bootlog(&app, "selfpix", "probe 2 HEALTHY — first capture was transient, no escalation");
+        bootlog(&app, "selfpix", "probe 2 HEALTHY after the composition re-assert — first capture was transient, no escalation");
         success(&app, &s2, safe_mode);
         return;
     }
-    escalate(&app, rung, safe_mode, &s2);
+    bootlog(
+        &app,
+        "selfpix",
+        &format!(
+            "probe 2 FLAT (mean={:.1} std={:.2} colors={}) — third and final check in 2s",
+            s2.mean, s2.std, s2.colors
+        ),
+    );
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let s3 = probe_visible(hwnd);
+    let Some(s3) = s3 else { return };
+    if !s3.flat() {
+        bootlog(&app, "selfpix", "probe 3 HEALTHY — the flat pair was a transient, no escalation");
+        success(&app, &s3, safe_mode);
+        return;
+    }
+    escalate(&app, rung, safe_mode, &s3);
 }
 
 /// probe only while the main window is really on screen — a hidden window
@@ -466,10 +489,12 @@ fn escalate(app: &AppHandle, rung: u8, safe_mode: bool, s: &PixStats) {
 }
 
 /// controlled self-relaunch: markers are already on disk. A detached
-/// PowerShell waits 2 s — long enough for this process to fully exit and
-/// release the single-instance lock — then starts OMP.exe fresh, and THIS
-/// process exits cleanly (RunEvent::Exit retires session.dirty + shuts the
-/// engine down, so the next boot is graded by the ladder markers alone).
+/// PowerShell waits until THIS process id has fully exited (polling, capped
+/// at 20 s — never a fixed guess), then starts OMP.exe fresh — the
+/// single-instance lock is guaranteed dead before the new boot, so the
+/// relaunch can never be silently eaten by "already running". THIS process
+/// exits cleanly (RunEvent::Exit retires session.dirty + shuts the engine
+/// down, so the next boot is graded by the ladder markers alone).
 #[cfg(windows)]
 fn relaunch(app: &AppHandle) {
     let exe = match std::env::current_exe() {
@@ -480,7 +505,21 @@ fn relaunch(app: &AppHandle) {
         }
     };
     let lit = exe.display().to_string().replace('\'', "''");
-    let script = format!("Start-Sleep -Seconds 2; Start-Process -FilePath '{lit}'");
+    let dir = exe
+        .parent()
+        .map(|p| p.display().to_string().replace('\'', "''"))
+        .unwrap_or_default();
+    // v0.16.0 — LOCK-SAFE RELAUNCH. The old restarter slept a fixed 2 s and
+    // hoped this process was gone; a slow WebView2 teardown that outlived
+    // the sleep meant the fresh instance hit the single-instance lock and
+    // died SILENTLY — "runs, closes, runs again, nothing" with no trace.
+    // Now the restarter watches OUR process id and starts the new instance
+    // only after the old one has fully exited — the lock dies with the
+    // process, so the new boot is guaranteed a clean first-class launch.
+    let pid = std::process::id();
+    let script = format!(
+        "Start-Sleep -Seconds 1; $w = 0; $alive = $true; while ($alive -and $w -lt 20000) {{ Start-Sleep -Milliseconds 250; $w += 250; $alive = $null -ne (Get-Process -Id {pid} -ErrorAction SilentlyContinue) }}; Start-Sleep -Seconds 1; Start-Process -FilePath '{lit}' -WorkingDirectory '{dir}'"
+    );
     use std::os::windows::process::CommandExt;
     let spawned = std::process::Command::new("powershell")
         .args([

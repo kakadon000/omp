@@ -3,10 +3,11 @@
 #
 # Launches: display sanity probes (Notepad = GDI ground truth, Edge =
 # pure Chromium/WebView2-family ground truth), then the real OMP.exe:
-#   L1  fresh boot          = safe-mode probe (v0.15.8: OPAQUE rung 3)
+#   L1  fresh boot          = safe-mode probe (v0.16: the honest window, rung 4)
 #   L2  planted rescue      = ui.failsafe + session.dirty (broken-machine path)
-#   L3  after clean exit    = normal GPU path (glass rung 1)
-#   L4  forced opaque+GPU   = ui.winrung=3, normal mode
+#   L3  after clean exit    = normal GPU path (v0.16: the honest window)
+#   L4  forced opaque+GPU   = ui.winrung=3, normal mode (rung memory sleeps
+#                             under the honest default - kept as state hygiene)
 #   L5-L9                   = the flag matrix (no-DComp / SwiftShader / sw-compositing)
 #   L10 minwry.exe          = THE CONTROL MOUSE (v0.15.10): bare tao window +
 #                             bare WebView2, ZERO OMP options — if the control
@@ -17,9 +18,10 @@
 #                             and Page.captureScreenshot captures the PAGE's
 #                             own raster — the one witness that bypasses the
 #                             window presentation entirely
-#   L12 vanilla lever       = OMP_VANILLA_SHOW=1: main window created VISIBLE
-#                             at creation (opaque, decorated) — bisects the
-#                             hidden-until-handshake creation pattern
+#   L12 legacy glass cell   = OMP_GLASS=1: the v0.15 architecture (hidden
+#                             creation, transparency, rung ladder, Mica) —
+#                             kept covered now that the honest window is
+#                             the default
 # =====================================================================
 param([string]$StageDir = "smoke-stage")
 
@@ -706,6 +708,7 @@ $minwry = Join-Path $appDir "minwry.exe"
 if (Test-Path $minwry) {
     Remove-Item Env:OMP_EXTRA_WEBVIEW_ARGS -ErrorAction SilentlyContinue
     Remove-Item Env:OMP_VANILLA_SHOW -ErrorAction SilentlyContinue
+    Remove-Item Env:OMP_GLASS -ErrorAction SilentlyContinue
     Remove-Item Env:OMP_SELFPIC -ErrorAction SilentlyContinue
     $mw = Start-Process -FilePath $minwry -WorkingDirectory $appDir -PassThru
     Start-Sleep -Seconds 10
@@ -748,24 +751,24 @@ if ($crumbs) { Write-Host "boot crumbs: $($crumbs -join ' | ')" }
 Stop-AllOmp
 Remove-Item Env:OMP_EXTRA_WEBVIEW_ARGS -ErrorAction SilentlyContinue
 
-# ---------------- L12: THE VANILLA LEVER -------------------------------
-# Suspect #1 for a construction-side poison: the hidden-until-handshake
-# creation pattern (every rung builds the main window INVISIBLE and shows
-# it only after the shell answers). OMP_VANILLA_SHOW=1 flips exactly that:
-# the window is born VISIBLE, opaque and decorated. If pixels appear here
-# while every rung stays flat, the disease is the hidden creation and the
-# fix is architectural — visible creation behind the splash cover.
-Write-Step "L12: OMP_VANILLA_SHOW=1 — window visible at creation (opaque, decorated)"
+# ---------------- L12: THE LEGACY GLASS CELL ---------------------------
+# v0.16.0 made the honest window (born visible, opaque, decorated) the
+# DEFAULT. The old architecture — hidden creation, transparency, rung
+# ladder, DWM materials — still exists behind OMP_GLASS=1 and stays
+# covered here: one launch runs the legacy costume so a regression in it
+# can never hide, and the pixel delta between the two costumes is the
+# last bisect datum the case may ever need.
+Write-Step "L12: OMP_GLASS=1 — the legacy glass architecture (hidden creation, transparency, ladder)"
 Stop-AllOmp
 Clean-OmpState
-$env:OMP_VANILLA_SHOW = "1"
-Write-Host "OMP_VANILLA_SHOW=1 (window created visible — the handshake becomes a formality)"
-$null = Invoke-Launch -tag "l12-vanilla-show" -waitSec 25 -GateOn $false
-Remove-Item Env:OMP_VANILLA_SHOW -ErrorAction SilentlyContinue
-if ($script:anyRealPixels -eq "l12-vanilla-show") {
-    Write-Host "VERDICT [L12]: REAL PIXELS with the window born VISIBLE — the hidden-until-handshake creation pattern is implicated as the poison; architectural fix confirmed worth shipping" -ForegroundColor Green
+$env:OMP_GLASS = "1"
+Write-Host "OMP_GLASS=1 (window born hidden, shown after the handshake — the v0.15 costume)"
+$null = Invoke-Launch -tag "l12-legacy-glass" -waitSec 25 -GateOn $false
+Remove-Item Env:OMP_GLASS -ErrorAction SilentlyContinue
+if ($script:anyRealPixels -eq "l12-legacy-glass") {
+    Write-Host "VERDICT [L12]: REAL PIXELS in the legacy glass costume — the old architecture still presents on this machine" -ForegroundColor Green
 } else {
-    Write-Host "VERDICT [L12]: still flat even born visible — the creation pattern is NOT the poison; the CDP page raster (L11) and the control (L10) carry the case" -ForegroundColor Yellow
+    Write-Host "VERDICT [L12]: legacy glass still flat — the honest default remains the only sane surface" -ForegroundColor Yellow
 }
 
 # ---------------------------------------------------------------------
