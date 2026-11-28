@@ -1,26 +1,25 @@
 # =====================================================================
-# OMP SMOKE TEST v3 - real launches on a real Windows runner.
+# OMP SMOKE TEST v5 - real launches on a real Windows runner.
 #
 # Launches: display sanity probes (Notepad = GDI ground truth, Edge =
 # pure Chromium/WebView2-family ground truth), then the real OMP.exe:
 #   L1  fresh boot          = safe-mode probe (v0.15.8: OPAQUE rung 3)
 #   L2  planted rescue      = ui.failsafe + session.dirty (broken-machine path)
 #   L3  after clean exit    = normal GPU path (glass rung 1)
-#   L4  forced opaque+GPU   = ui.winrung=3, normal mode (the missing
-#                             matrix cell: opaque surface, engine defaults)
-#
-# THE VISIBLE-WINDOW CHECK IS INFORMATIONAL, AND THAT IS A MEASURED FACT:
-#   nine launch configurations (GPU / software / no-DComp / SwiftShader /
-#   software compositing x opaque / glass) were pixel-probed on GitHub's
-#   Windows VMs: the ENTIRE WebView2 hwnd chain is alive, visible and
-#   correctly sized, browser+renderer+gpu processes run, the JS handshake
-#   fires - and the runtime's DirectComposition surface presents a constant
-#   color under EVERY configuration, while Edge on the SAME machine renders
-#   full pages. That is the WebView2 runtime's presentation on this VM
-#   class - an environment property, not an OMP defect OMP can patch. So
-#   the pixel check stays as loud evidence, and the HARD gate is what OMP
-#   actually controls: process alive, ui_ready handshake, no unexpected
-#   crash reports, correct engine flags, sane window tree, clean rescues.
+#   L4  forced opaque+GPU   = ui.winrung=3, normal mode
+#   L5-L9                   = the flag matrix (no-DComp / SwiftShader / sw-compositing)
+#   L10 minwry.exe          = THE CONTROL MOUSE (v0.15.10): bare tao window +
+#                             bare WebView2, ZERO OMP options — if the control
+#                             renders where OMP is flat, the poison is OMP's
+#                             own construction, not the machine class
+#   L11 CDP witness         = OMP + --remote-debugging-port: Runtime.evaluate
+#                             dumps the DOM facts (hero? react? trail? errors?)
+#                             and Page.captureScreenshot captures the PAGE's
+#                             own raster — the one witness that bypasses the
+#                             window presentation entirely
+#   L12 vanilla lever       = OMP_VANILLA_SHOW=1: main window created VISIBLE
+#                             at creation (opaque, decorated) — bisects the
+#                             hidden-until-handshake creation pattern
 # =====================================================================
 param([string]$StageDir = "smoke-stage")
 
@@ -63,6 +62,8 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 Start-Transcript -Path (Join-Path $out "smoke-transcript.txt") | Out-Null
 
 $script:failed = 0
+$script:anyRealPixels = ""
+$script:minwryVisible = $null
 $script:reportDirs = @(
     $desktop,
     (Join-Path $env:USERPROFILE "Desktop"),
@@ -268,6 +269,110 @@ function Measure-Window($proc, [string]$tag, [string]$prefix) {
 }
 
 # ---------------------------------------------------------------------
+# v0.15.10 — THE CDP WITNESS. The disease now hits EVERY machine, so the
+# runner is a laboratory, not just a gate. The one measurement never made:
+# what the PAGE's own compositor rasterizes — independent of window
+# presentation. --remote-debugging-port opens the DevTools protocol;
+# Runtime.evaluate reads the DOM facts; Page.captureScreenshot captures
+# the page raster straight from the renderer. Together they split the
+# disease in half forever: PAGE DEAD (bundle/init never rendered) vs
+# PRESENTATION DEAD (page renders, window shows nothing).
+function Get-CdpTargets([int]$port) {
+    for ($i = 0; $i -lt 8; $i++) {
+        try {
+            $t = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 3
+            $pages = @($t | Where-Object { $_.type -eq "page" -and $_.webSocketDebuggerUrl })
+            if ($pages.Count -gt 0) { return $pages }
+        } catch { }
+        Start-Sleep -Seconds 2
+    }
+    return @()
+}
+
+function Send-Cdp([System.Net.WebSockets.ClientWebSocket]$ws, [string]$text) {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
+    $seg = [System.ArraySegment[byte]]::new($bytes)
+    $ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+}
+
+function Receive-CdpAll([System.Net.WebSockets.ClientWebSocket]$ws, [int]$timeoutSec) {
+    $buf = New-Object byte[] 2097152
+    $ms = New-Object System.IO.MemoryStream
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $timeoutSec) {
+        $seg = [System.ArraySegment[byte]]::new($buf)
+        $t = $ws.ReceiveAsync($seg, [System.Threading.CancellationToken]::None)
+        if (-not $t.Wait(20000)) { break }
+        $r = $t.Result
+        if ($r.Count -gt 0) { $ms.Write($buf, 0, $r.Count) }
+        if ($r.EndOfMessage) { break }
+    }
+    [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+}
+
+function Invoke-Cdp([string]$wsUrl, [string]$method, $cdpParams, [int]$timeoutSec = 25) {
+    $ws = New-Object System.Net.WebSockets.ClientWebSocket
+    try {
+        $ws.ConnectAsync([Uri]$wsUrl, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+        $req = @{ id = 1; method = $method }
+        if ($cdpParams) { $req.params = $cdpParams }
+        Send-Cdp $ws ($req | ConvertTo-Json -Depth 8 -Compress)
+        $raw = Receive-CdpAll $ws $timeoutSec
+        if ($raw) { return ($raw | ConvertFrom-Json) }
+    } catch {
+        Write-Host "CDP call $method failed: $($_.Exception.Message)"
+    } finally {
+        if ($ws) { try { $ws.Dispose() } catch { } }
+    }
+    return $null
+}
+
+function Invoke-CdpWitness([string]$tag, [int]$port) {
+    Write-Step "CDP WITNESS [$tag]: what the PAGE renders (DevTools protocol)"
+    $pages = Get-CdpTargets $port
+    if ($pages.Count -eq 0) {
+        Write-Host "WARN [$tag]: no CDP page targets — the debug port never opened; the page raster stays unmeasured" -ForegroundColor Yellow
+        return
+    }
+    foreach ($p in $pages) { Write-Host ("  target: '{0}' | {1}" -f $p.title, $p.url) }
+    $main = $pages | Where-Object { $_.url -match "index" } | Select-Object -First 1
+    if (-not $main) { $main = $pages | Select-Object -Last 1 }
+    Write-Host "witness page: $($main.url)"
+
+    $factsJs = "JSON.stringify({href: location.href, hero: !!document.getElementById('omp-hero'), react: document.documentElement.dataset.react || '', paintok: document.documentElement.dataset.paintok || '', rootChildren: (document.getElementById('root')||{childElementCount:-1}).childElementCount, rootHTMLLen: (document.getElementById('root')||{innerHTML:''}).innerHTML.length, trail: (window.__ompTrail||[]).slice(0,30), errs: (window.__ompErrs||[]).slice(0,10)})"
+    $r = Invoke-Cdp $main.webSocketDebuggerUrl "Runtime.evaluate" @{ expression = $factsJs; returnByValue = $true }
+    if ($r -and $r.result -and $r.result.result -and $r.result.result.value) {
+        try {
+            $f = ($r.result.result.value | ConvertFrom-Json)
+            Write-Host ("DOM FACTS: hero={0} react='{1}' paintok='{2}' rootChildren={3} rootHTMLLen={4}" -f $f.hero, $f.react, $f.paintok, $f.rootChildren, $f.rootHTMLLen)
+            if ($f.trail -and $f.trail.Count -gt 0) { Write-Host ("WITNESS TRAIL: {0}" -f ($f.trail -join " | ")) }
+            if ($f.errs -and $f.errs.Count -gt 0) { Write-Host ("PAGE ERRORS: {0}" -f ($f.errs -join " | ")) -ForegroundColor Yellow }
+        } catch { Write-Host "DOM facts unparsable: $($_.Exception.Message)" }
+    } else {
+        Write-Host "WARN: Runtime.evaluate returned nothing" -ForegroundColor Yellow
+    }
+
+    $shot = Invoke-Cdp $main.webSocketDebuggerUrl "Page.captureScreenshot" @{ format = "png" } 30
+    if ($shot -and $shot.result -and $shot.result.data) {
+        $png = [Convert]::FromBase64String($shot.result.data)
+        $path = Join-Path $out "pageraster-$tag.png"
+        [IO.File]::WriteAllBytes($path, $png)
+        $ms = New-Object System.IO.MemoryStream (,$png)
+        $bmp = [System.Drawing.Bitmap]::FromStream($ms)
+        $st = Get-BitmapStats $bmp
+        $bmp.Dispose(); $ms.Dispose()
+        Write-Host ("PAGE RASTER pixels: mean={0} std={1} distinct-colors={2}" -f $st.mean, $st.std, $st.colors)
+        if ($st.std -ge 3.0 -and $st.colors -ge 20) {
+            Write-Host "VERDICT [$tag]: THE PAGE RENDERS — the bundle paints real content; a flat WINDOW beside it means the disease is BELOW the page (presentation layer)" -ForegroundColor Green
+        } else {
+            Write-Host "VERDICT [$tag]: THE PAGE IS (NEARLY) EMPTY — the renderer itself rasterizes nothing; the disease is IN THE PAGE (bundle/init), never the window" -ForegroundColor Red
+        }
+    } else {
+        Write-Host "WARN: Page.captureScreenshot returned nothing" -ForegroundColor Yellow
+    }
+}
+
+# ---------------------------------------------------------------------
 Write-Step "stage the build"
 $exe = Get-ChildItem -Path $StageDir -Recurse -Filter "OMP.exe" |
     Where-Object { $_.FullName -notmatch '\\bundle\\' } | Select-Object -First 1
@@ -423,8 +528,9 @@ function Invoke-Launch([string]$tag, [int]$waitSec, [bool]$GateOn) {
         Dump-WindowTree $proc $tag
         $st = Measure-Window $proc $tag "omp[$tag]"
         if ($st.flat) {
-            Write-Host "INFO [$tag]: window surface constant (std $($st.std), $($st.colors) colors) - the WebView2 runtime does not present on this VM class under ANY configuration (nine-configuration matrix, Edge renders); recorded as evidence, not an OMP failure" -ForegroundColor Yellow
+            Write-Host "INFO [$tag]: window surface constant (std $($st.std), $($st.colors) colors) — recorded as evidence, not an OMP failure (see L10/L11 for the split verdicts)" -ForegroundColor Yellow
         } else {
+            $script:anyRealPixels = $tag
             Write-Host "omp[$tag] shows REAL content ($($st.colors) colors) - visible content PROVEN" -ForegroundColor Green
         }
     } else {
@@ -573,6 +679,94 @@ $env:OMP_EXTRA_WEBVIEW_ARGS = "--disable-gpu-compositing"
 Write-Host "OMP_EXTRA_WEBVIEW_ARGS=$env:OMP_EXTRA_WEBVIEW_ARGS"
 $null = Invoke-Launch -tag "l9-swcompositing" -waitSec 25 -GateOn $false
 Remove-Item Env:OMP_EXTRA_WEBVIEW_ARGS -ErrorAction SilentlyContinue
+
+# ---------------- L10: THE CONTROL MOUSE ------------------------------
+# The disease hits every machine now, so the runner's flat OMP window is
+# evidence worth interpreting, not an environment footnote. The control
+# settles it: same engine, zero OMP options. If the control renders where
+# OMP stays flat, the poison is in OMP's own construction. If the control
+# is flat too, no window pixel on this VM carries signal and the hunt
+# moves entirely to the CDP page raster (L11).
+function Clean-OmpState {
+    foreach ($root in @($env:APPDATA, $env:LOCALAPPDATA)) {
+        $ad = Join-Path $root "app.omp.player"
+        if (Test-Path $ad) {
+            Remove-Item -Force (Join-Path $ad "ui.safe") -ErrorAction SilentlyContinue
+            Remove-Item -Force (Join-Path $ad "ui.failsafe") -ErrorAction SilentlyContinue
+            Remove-Item -Force (Join-Path $ad "session.dirty") -ErrorAction SilentlyContinue
+            Remove-Item -Force (Join-Path $ad "ui.winrung") -ErrorAction SilentlyContinue
+            Set-Content -Path (Join-Path $ad "ui.winrung") -Value "3" -NoNewline
+        }
+    }
+}
+
+Write-Step "L10: minwry.exe — the control specimen (bare tao window + bare WebView2, zero OMP options)"
+Stop-AllOmp
+$minwry = Join-Path $appDir "minwry.exe"
+if (Test-Path $minwry) {
+    Remove-Item Env:OMP_EXTRA_WEBVIEW_ARGS -ErrorAction SilentlyContinue
+    Remove-Item Env:OMP_VANILLA_SHOW -ErrorAction SilentlyContinue
+    Remove-Item Env:OMP_SELFPIC -ErrorAction SilentlyContinue
+    $mw = Start-Process -FilePath $minwry -WorkingDirectory $appDir -PassThru
+    Start-Sleep -Seconds 10
+    $mw.Refresh()
+    Write-Host "minwry alive: $(-not $mw.HasExited)  MainWindowHandle: $($mw.MainWindowHandle)"
+    $script:ompPid = [uint32]$mw.Id
+    Dump-WindowTree $mw "l10-minwry"
+    $stM = Measure-Window $mw "l10-minwry" "minwry"
+    if ($mw.MainWindowHandle -ne [IntPtr]::Zero -and -not $stM.flat) {
+        $script:minwryVisible = $true
+        Write-Host "VERDICT [L10]: THE CONTROL RENDERS — WebView2 presents fine on this machine once OMP's settings are gone; OMP's flat window is OMP's OWN construction bug" -ForegroundColor Green
+    } else {
+        $script:minwryVisible = $false
+        Write-Host "VERDICT [L10]: the control is FLAT TOO — WebView2 presentation is dead for EVERY app on this machine; window pixels carry no signal, the page raster (L11) is the only witness" -ForegroundColor Yellow
+    }
+    Stop-Process -Id $mw.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+} else {
+    Write-Host "WARN: minwry.exe not staged — the control launch is skipped" -ForegroundColor Yellow
+}
+
+# ---------------- L11: THE CDP WITNESS ---------------------------------
+# OMP boots in the clean normal state with --remote-debugging-port=9222
+# riding inside the engine variable. Runtime.evaluate reads the DOM facts
+# (hero present? react mounted? witness trail? page errors?) and
+# Page.captureScreenshot captures the PAGE's own raster — the measurement
+# that cannot lie about the page, whatever the window does.
+Write-Step "L11: OMP + remote debugging — what does the PAGE render?"
+Stop-AllOmp
+Clean-OmpState
+$env:OMP_EXTRA_WEBVIEW_ARGS = "--remote-debugging-port=9222"
+$proc11 = Start-Process -FilePath $exe.FullName -WorkingDirectory $appDir -PassThru
+Start-Sleep -Seconds 4
+Write-Host "alive after 4s: $(-not $proc11.HasExited)"
+Start-Sleep -Seconds 12
+Invoke-CdpWitness "l11-cdp" 9222
+$log11 = Save-Evidence "l11-cdp"
+$crumbs = ($log11 -split "`n" | Where-Object { $_ -match "crumb:" } | Select-Object -Last 8)
+if ($crumbs) { Write-Host "boot crumbs: $($crumbs -join ' | ')" }
+Stop-AllOmp
+Remove-Item Env:OMP_EXTRA_WEBVIEW_ARGS -ErrorAction SilentlyContinue
+
+# ---------------- L12: THE VANILLA LEVER -------------------------------
+# Suspect #1 for a construction-side poison: the hidden-until-handshake
+# creation pattern (every rung builds the main window INVISIBLE and shows
+# it only after the shell answers). OMP_VANILLA_SHOW=1 flips exactly that:
+# the window is born VISIBLE, opaque and decorated. If pixels appear here
+# while every rung stays flat, the disease is the hidden creation and the
+# fix is architectural — visible creation behind the splash cover.
+Write-Step "L12: OMP_VANILLA_SHOW=1 — window visible at creation (opaque, decorated)"
+Stop-AllOmp
+Clean-OmpState
+$env:OMP_VANILLA_SHOW = "1"
+Write-Host "OMP_VANILLA_SHOW=1 (window created visible — the handshake becomes a formality)"
+$null = Invoke-Launch -tag "l12-vanilla-show" -waitSec 25 -GateOn $false
+Remove-Item Env:OMP_VANILLA_SHOW -ErrorAction SilentlyContinue
+if ($script:anyRealPixels -eq "l12-vanilla-show") {
+    Write-Host "VERDICT [L12]: REAL PIXELS with the window born VISIBLE — the hidden-until-handshake creation pattern is implicated as the poison; architectural fix confirmed worth shipping" -ForegroundColor Green
+} else {
+    Write-Host "VERDICT [L12]: still flat even born visible — the creation pattern is NOT the poison; the CDP page raster (L11) and the control (L10) carry the case" -ForegroundColor Yellow
+}
 
 # ---------------------------------------------------------------------
 Write-Step "cleanup"

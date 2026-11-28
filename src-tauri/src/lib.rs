@@ -226,6 +226,16 @@ fn reassert_webview_composition(w: &tauri::WebviewWindow) {
         unsafe {
             let _ = controller.SetIsVisible(true);
             let _ = controller.SetBounds(rect);
+            // v0.15.10 — THE JIGGLE. SetBounds with values IDENTICAL to the
+            // controller's current bounds is free to no-op inside WebView2,
+            // and a no-op bounds-set lands no composition. Force a real
+            // geometry change (one pixel) and settle back: two DIFFERENT
+            // rects guarantee two real layout passes at the Chromium side.
+            let mut big = rect;
+            big.right += 1;
+            big.bottom += 1;
+            let _ = controller.SetBounds(big);
+            let _ = controller.SetBounds(rect);
         }
     });
 }
@@ -339,6 +349,18 @@ fn ui_paint_suspect(app: AppHandle) {
             let _ = std::fs::write(d.join("ui.failsafe"), b"1");
         }
     }
+}
+
+/// v0.15.10 — THE WITNESS ROUND breadcrumbs. The blank-window disease hits
+/// EVERY machine now, which means it lives in OMP — and the one split that
+/// has never been measurable on a real machine is WHERE the UI chain dies:
+/// inline script → handshake → rAF → React mount → hero removal. Every step
+/// now calls this (via the tiny bc() helper in index.html / App.tsx) and
+/// lands in the boot log — which the Desktop report carries. IPC works even
+/// when the screen presents nothing, so a sick machine can finally speak.
+#[tauri::command]
+fn boot_breadcrumb(app: tauri::AppHandle, note: String) {
+    bootlog::log(&app, "ui", &format!("crumb: {note}"));
 }
 
 #[tauri::command]
@@ -1120,6 +1142,7 @@ pub fn run() {
             ui_ready,
             ui_paint_ok,
             ui_paint_suspect,
+            boot_breadcrumb,
             win_min,
             win_max_toggle,
             win_close,
@@ -1333,7 +1356,22 @@ pub fn run() {
                 // rung 2: no shadow
                 // rung 3: no transparency — plain opaque frameless window
                 // rung 4: native decorations — the most vanilla surface
-                let transp = rung <= 2 && !plain_window;
+                // v0.15.10 — THE VANILLA LEVER (OMP_VANILLA_SHOW=1). The
+                // disease now hits every machine, so the bisect runs on the
+                // CI runner itself. Suspect #1: the hidden-until-handshake
+                // pattern — WebView2 controllers born into a HIDDEN window
+                // can decide the surface is not worth presenting before the
+                // window ever shows. This lever flips the ONE thing every
+                // rung shares: the window is created VISIBLE, opaque,
+                // decorated — the boot handshake becomes a formality (the
+                // splash and the static hero still cover the visual gap).
+                // The smoke gate's L12 launches this cell; if pixels appear
+                // here while every rung stays flat, the poison is the
+                // hidden creation pattern and the fix is architectural.
+                let vanilla = std::env::var("OMP_VANILLA_SHOW")
+                    .map(|v| v == "1")
+                    .unwrap_or(false);
+                let transp = rung <= 2 && !plain_window && !vanilla;
                 let mut b = tauri::WebviewWindowBuilder::new(
                     app,
                     "main",
@@ -1342,11 +1380,11 @@ pub fn run() {
                 .title("OMP — Open Media Player")
                 .inner_size(1220.0, 780.0)
                 .min_inner_size(860.0, 560.0)
-                .decorations(rung >= 4)
+                .decorations(rung >= 4 || vanilla)
                 .transparent(transp)
-                .visible(false)
+                .visible(vanilla)
                 .center()
-                .shadow(rung <= 2);
+                .shadow(rung <= 2 && !vanilla);
                 if SAFE_MODE.load(Ordering::Relaxed) {
                     // reduced glass from frame 1 — a per-webview script,
                     // NOT an environment option: this is allowed to vary

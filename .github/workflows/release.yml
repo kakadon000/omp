@@ -166,6 +166,7 @@ jobs:
           name: omp-build
           path: |
             src-tauri/target/release/OMP.exe
+            src-tauri/target/release/minwry.exe
             src-tauri/target/release/resources/**
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi

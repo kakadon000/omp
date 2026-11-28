@@ -36,6 +36,19 @@ import { Library } from "./screens/Library";
 import { Themes } from "./screens/Themes";
 import { Settings as SettingsScreen } from "./screens/Settings";
 
+// v0.15.10 — THE WITNESS ROUND: React-side breadcrumbs. The window can be
+// presenting nothing while the page runs fine — the only channel that always
+// works is IPC, so every React boot step testifies into the boot log (and
+// therefore into the Desktop OMP-report.txt). Mirrors window.bc in index.html.
+const bc = (n: string) => {
+  try {
+    const w = window as unknown as { __ompTrail?: string[] };
+    w.__ompTrail = w.__ompTrail || [];
+    w.__ompTrail.push(n);
+    if (isTauri) void invoke("boot_breadcrumb", { note: n }).catch(() => { /* the trail keeps it */ });
+  } catch { /* never let a witness kill the app */ }
+};
+
 // v0.14.1 — the lazy Online chunk (iframes + search UI) failed to load once →
 // the Suspense fallback ("Loading online…") used to sit there forever. React
 // routes lazy-load rejections to the nearest error boundary — this one gives
@@ -106,6 +119,7 @@ export default function App() {
     // watchdog (it stops messaging once this flag lands).
     document.documentElement.dataset.react = "1";
     document.getElementById("omp-hero")?.remove();
+    bc("react.mounted hero.removed");
     applySettings(settings);
     void initEngine(settings.engine); // resolve mpv availability before the Player mounts
     // v0.15.0 — first paint beats everything: OS info, the update nudge and
@@ -153,6 +167,7 @@ export default function App() {
     handshake();
     const t = setTimeout(() => {
       setBooted(true);
+      bc("ui.booted");
       // first launch only: retire the native splash (retrying — the IPC
       // bridge can lag behind the 900ms mark on slow disks)
       if (isTauri && FIRST_BOOT) {

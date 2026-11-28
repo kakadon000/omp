@@ -28,6 +28,47 @@ distinctive, not into reinventing video decoding.
   you pick**, ten one-tap presets, themes that travel as `.omptheme` files,
   adjustable transparency, Reduced Effects for low-end PCs.
 
+## What's new in v0.15.10 — the witness round (the blank is universal)
+
+The field verdict changed everything: **the blank window hits every PC it
+touches, not one broken machine.** That reframes thirty releases of
+machine-level cures — the disease lives in OMP itself. And because it also
+reproduces on the CI runners, the runner stops being a gate and becomes a
+laboratory: every measurement that was impossible on a real machine is now
+run there, on every build, with no user in the loop.
+
+- **L10 — the control mouse.** A second binary, `minwry.exe`, ships next to
+  OMP: a bare tao window with a bare WebView2 loading a red test page —
+  the SAME engine with NONE of OMP's settings (no transparency, no
+  hidden-until-handshake, no engine flags, no splash, no custom profile).
+  If the control renders where OMP measures flat, the poison is provably
+  OMP's own construction; if the control is flat too, no window pixel on
+  the machine carries signal and the hunt moves to the page raster.
+- **L11 — the CDP witness.** OMP boots with `--remote-debugging-port`
+  riding the engine valve; the gate connects over the DevTools protocol
+  and captures `Page.captureScreenshot` — the PAGE's own raster, straight
+  from the renderer, bypassing the window presentation entirely — plus the
+  DOM facts (boot hero present? React mounted? witness trail? page
+  errors?). One measurement splits the disease in half forever: page dead
+  (bundle/init never rendered) vs presentation dead (page renders, window
+  shows nothing). The two were indistinguishable for thirty releases.
+- **L12 — the vanilla lever.** `OMP_VANILLA_SHOW=1` builds the main window
+  VISIBLE at creation — opaque, decorated, no hidden-until-handshake —
+  bisecting the one pattern every rung shares. Pixels here while every
+  rung stays flat = the poison found, fix architectural.
+- **Boot breadcrumbs.** Every UI boot step now testifies over IPC into the
+  boot log and the Desktop OMP-report.txt: inline script loaded,
+  handshake answered, rAF flowing, React mounted, hero removed, booted —
+  plus collected JS errors and unhandled rejections. IPC works even when
+  the screen presents nothing, so a sick machine can finally name its own
+  dying stage.
+- **The 1-px jiggle.** The composition re-assert now forces a REAL bounds
+  change (one pixel out, settle back) instead of re-setting identical
+  values, which WebView2 is free to no-op.
+- Hard gate unchanged: process alive, handshake, no unexpected crash
+  reports, correct engine flags, sane window tree. The three new launches
+  add evidence, never gate failures.
+
 ## What's new in v0.15.9 — the app judges its own window
 
 - **THE SELF-PIXEL-PROBE.** Fourteen releases of blank/glassy screens ended

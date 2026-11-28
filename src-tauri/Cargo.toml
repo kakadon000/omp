@@ -1,6 +1,6 @@
 [package]
 name = "omp"
-version = "0.15.9"
+version = "0.15.10"
 edition = "2021"
 description = "OMP — Open Media Player. Every Format. One Player. Open to All."
 license = "GPL-3.0-or-later"
@@ -38,6 +38,15 @@ sevenz-rust = "0.6"
 webview2-com = "0.39"
 # RECT lives in the windows crate (same source wry 0.57 binds against)
 windows = { version = "0.62", features = ["Win32_Foundation"] }
+# v0.15.10 — THE CONTROL MOUSE: minwry.exe (src/bin/minwry.rs), the bare
+# control specimen the smoke gate pixel-probes next to OMP (L10). Both
+# crates are ALREADY in the tree via tauri (exact versions in Cargo.lock:
+# wry 0.57.0, tao 0.37.1) — zero new builds; these entries only make them
+# nameable from the minwry bin. Feature resolution stays the union of what
+# tauri-runtime-wry already activates, so the app itself is untouched.
+wry = { version = "0.57", default-features = false }
+# rwh_06 = the raw-window-handle 0.6 impls wry's build(&window) needs
+tao = { version = "0.37", default-features = false, features = ["rwh_06"] }
 
 [profile.release]
 strip = true

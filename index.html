@@ -11,6 +11,23 @@
     <link rel="stylesheet" href="./src/styles/ui.css" />
     <link rel="stylesheet" href="./src/styles/screens.css" />
     <script>
+      // v0.15.10 — THE WITNESS ROUND: boot breadcrumbs. The blank-window
+      // disease now hits EVERY machine, so the UI chain must be able to
+      // testify: every step below lands in window.__ompTrail AND in the
+      // Rust boot log (boot_breadcrumb → OMP-report.txt on the Desktop).
+      // IPC travels even when the screen presents nothing — a sick machine
+      // can finally name its own dying stage.
+      window.__ompTrail = [];
+      window.bc = function (n) {
+        try {
+          window.__ompTrail.push(n);
+          var i = window.__TAURI_INTERNALS__;
+          if (i && i.invoke) i.invoke("boot_breadcrumb", { note: n });
+        } catch (e) { /* the trail array always keeps it */ }
+      };
+      window.bc("inline.loaded");
+    </script>
+    <script>
       // pre-paint theme bootstrap — no flash
       (function () {
         try {
@@ -48,10 +65,21 @@
       // v0.15.1 — BOOT WATCHDOG (pre-React, survives a crashed bundle).
       (function () {
         // surface bundle crashes instead of dying silently
+        // v0.15.10 — collect them for the witness trail too
+        window.__ompErrs = [];
         window.addEventListener("error", function (e) {
           if (document.documentElement.dataset.react) return;
+          var msg = (e && e.message) ? String(e.message).slice(0, 160) : "unknown";
+          window.__ompErrs.push(msg);
+          window.bc("js.error: " + msg);
           var el = document.getElementById("omp-hero-msg");
           if (el) el.textContent = "Startup hiccup — a reload usually fixes it";
+        }, true);
+        window.addEventListener("unhandledrejection", function (e) {
+          if (document.documentElement.dataset.react) return;
+          var r = e && e.reason ? String(e.reason).slice(0, 160) : "unknown";
+          window.__ompErrs.push("reject: " + r);
+          window.bc("js.reject: " + r);
         }, true);
         // the window shows itself only after the shell answers ui_ready —
         // ping early and keep pinging: the IPC bridge may lag on slow disks
@@ -64,10 +92,10 @@
             if (internals && internals.invoke) {
               var r = internals.invoke("ui_ready");
               if (r && typeof r.then === "function") {
-                r.then(function () { done = true; startPaintWatch(); }, retry);
+                r.then(function () { done = true; window.bc("handshake.ok"); startPaintWatch(); }, retry);
                 return;
               }
-              done = true; startPaintWatch(); return;
+              done = true; window.bc("handshake.ok"); startPaintWatch(); return;
             }
           } catch (err) { /* bridge not ready yet */ }
           retry();
@@ -84,10 +112,12 @@
           document.documentElement.dataset.paintchecked = "1";
           requestAnimationFrame(function () {
             document.documentElement.dataset.paintok = "1";
+            window.bc("raf.ok");
             report("ui_paint_ok");
           });
           setTimeout(function () {
             if (!document.documentElement.dataset.paintok) {
+              window.bc("raf.suspect");
               report("ui_paint_suspect");
               var m = document.getElementById("omp-hero-msg");
               if (m) m.textContent = "Graphics check failed — reopen OMP once and it fixes itself";
@@ -105,6 +135,7 @@
         // if React never arrives, say so and hand the user a working button
         setTimeout(function () {
           if (document.documentElement.dataset.react || done) return;
+          window.bc("react.timeout");
           var m = document.getElementById("omp-hero-msg");
           var b = document.getElementById("omp-hero-reload");
           if (m) m.textContent = "Still opening — slower than it should be";
