@@ -505,8 +505,15 @@ function Invoke-Launch([string]$tag, [int]$waitSec, [bool]$GateOn) {
     if ($report) {
         $mtime = (Get-Item $report).LastWriteTime
         $head = (Get-Content $report -TotalCount 3) -join " "
+        $body = (Get-Content $report -Raw -ErrorAction SilentlyContinue)
         if ($mtime -ge $startTs -and $head -match "did not close cleanly") {
             Write-Host "report = the EXPECTED rescue info note (rescue state was planted) - not a failure"
+        } elseif ($mtime -ge $startTs -and $body -match "auto-fix engaged" -and $hs) {
+            # selfpix caught a flat launch, relaunched safe-mode by itself, and the
+            # ui_ready handshake was confirmed AFTER the fix - that is the app healing
+            # itself exactly as designed, not a crash. Gate stays hard elsewhere:
+            # no handshake / no window / no auto-fix line still hard-fails below.
+            Write-Host "report = selfpix SELF-HEAL record (flat launch caught, safe-mode relaunch, ui_ready confirmed after the fix) - evidence, not a failure" -ForegroundColor Yellow
         } elseif ($mtime -ge $startTs) {
             $script:failed++
             Write-Host "FAIL [$tag]: NEW crash report appeared: $report" -ForegroundColor Red

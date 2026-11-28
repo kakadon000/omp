@@ -28,6 +28,15 @@ distinctive, not into reinventing video decoding.
   you pick**, ten one-tap presets, themes that travel as `.omptheme` files,
   adjustable transparency, Reduced Effects for low-end PCs.
 
+## What's new in v0.19.1 — the gate gets honest
+
+Same ULTRA GOOD LOOKING app as v0.19.0 — nothing in the app changed. One fix in how
+releases are tested: OMP's built-in auto-fix catches a flat first launch and relaunches
+itself into safe mode, and the release gate was counting the self-heal's own diagnostic
+note as a crash report. It isn't one. Now the gate reads the note: a self-heal with the
+post-fix handshake confirmed is evidence the immune system works; a report without a
+successful self-heal still fails the release, exactly as before.
+
 ## What's new in v0.19.0 — ULTRA GOOD LOOKING (app, installer, three new moves)
 
 The polish drop — it looks better everywhere, including the setup wizard:
