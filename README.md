@@ -28,6 +28,36 @@ distinctive, not into reinventing video decoding.
   you pick**, ten one-tap presets, themes that travel as `.omptheme` files,
   adjustable transparency, Reduced Effects for low-end PCs.
 
+## What's new in v0.18.0 — SUPER PRO MAX ULTRA (faster, smoother, easier)
+
+The player you have, dialed to maximum:
+
+- **Ultra faster** — the code-split screens (Library, Settings, Editor,
+  Gallery, …) are now **warmed during idle time** right after boot. The
+  app still paints instantly, and the FIRST navigation to any screen is
+  instant too: the module is already parsed and waiting.
+- **Ultra smoother — the big one.** The playback clock moved out of React
+  state. Engine position ticks (4 per second, forever) used to re-render
+  the ENTIRE player screen while you watched anything; now they feed a
+  tiny rAF-coalesced clock and only the seek-bar fill and the time label
+  repaint — 1700 lines of UI sit perfectly still. Scrub-dragging and the
+  hover time preview live inside that leaf too: hovering the seek bar no
+  longer redraws the app. The Music screen had the same disease — its
+  position updates now land at 1 Hz (VLC-style), the desktop-widget
+  broadcast no longer JSON-stringifies hundreds of queue tracks four
+  times a second, and the Windows media flyout metadata rebuilds only
+  when the track actually changes.
+- **Ultra easy** — scroll the **mouse wheel over the video** to change
+  the volume; **Shift+wheel** seeks ±5 s (VLC muscle memory, zero button
+  hunting). **Settings grew a filter box**: type "engine", "theme" or
+  "subtitles" and only the matching sections stay visible. Home greets
+  first-time users with **three one-tap tips** (hotkeys, drag & drop,
+  search & bookmarks) — shown once, dismissed forever. The shortcuts
+  overlay (**?**) documents the new wheel moves.
+- Everything from v0.17.0 rides along: embedded chapters everywhere,
+  Ctrl+B bookmarks with golden seek-bar dots, the Night audio preset,
+  the 15-second seek cache, the honest window.
+
 ## What's new in v0.17.0 — ULTRA (features on top of the fix)
 
 The boot is honest, the window renders — so this release goes back to

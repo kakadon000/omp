@@ -29,12 +29,14 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { k: "Home End", d: "Start / end" },
       { k: "Ctrl+G", d: "Jump to time…" },
       { k: "PgUp PgDn", d: "Previous / next chapter" },
+      { k: "Shift+Wheel", d: "Seek ±5s (over the video)" },
     ],
   },
   {
     title: "Volume",
     keys: [
       { k: "↑ ↓", d: "Volume up / down" },
+      { k: "Wheel", d: "Volume up / down (over the video)" },
       { k: "M", d: "Mute" },
       { k: "Slider", d: "Boost up to 200%" },
     ],

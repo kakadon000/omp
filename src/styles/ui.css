@@ -364,3 +364,28 @@
 }
 .tip:hover::after { opacity: 1; }
 .tip.up::after { top: auto; bottom: calc(100% + 8px); }
+
+/* ---------- v0.18.0 — ULTRA EASY ---------- */
+/* Settings type-to-filter */
+.set-search { margin-top: 10px; width: min(420px, 100%); }
+
+/* Home first-run tips */
+.tips-card { padding: 13px 16px 14px; margin-top: 14px; }
+.tips-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.tips-title { font-weight: 600; font-size: 13.5px; color: var(--text); }
+.tips-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.tips-item {
+  display: flex; align-items: center; gap: 9px;
+  flex: 1 1 200px; text-align: left;
+  padding: 9px 11px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-family: var(--font);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.tips-item:hover { color: var(--text); border-color: var(--stroke-2); background: var(--surface-2); }
+.tips-item b { color: var(--text); font-weight: 600; }

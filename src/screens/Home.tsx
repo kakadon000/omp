@@ -48,6 +48,16 @@ export function Home({ query }: { query: string }) {
     return () => clearInterval(t);
   }, []);
 
+  // v0.18.0 — ULTRA EASY: first-run tips. Three moves that unlock the whole
+  // app, shown once, dismissed forever (and hidden while searching).
+  const [tips, setTips] = useState(() => {
+    try { return !localStorage.getItem("omp.tips.v1"); } catch { return false; }
+  });
+  const closeTips = () => {
+    setTips(false);
+    try { localStorage.setItem("omp.tips.v1", "1"); } catch { /* private mode */ }
+  };
+
   useEffect(() => {
     const d = new Date();
     const h = d.getHours();
@@ -278,6 +288,32 @@ export function Home({ query }: { query: string }) {
           <Icon name="chevronR" size={14} />
         </button>
       </section>
+
+      {/* ---------- v0.18.0 FIRST-RUN TIPS — three moves, shown once ---------- */}
+      {tips && !query && (
+        <div className="card tips-card anim-in d1" role="note">
+          <div className="tips-head">
+            <span className="tips-title">New here? Three moves and you&apos;re a pro</span>
+            <button className="icon-btn sm" onClick={closeTips} aria-label="Dismiss tips">
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+          <div className="tips-row">
+            <button className="tips-item" onClick={() => { closeTips(); window.dispatchEvent(new CustomEvent("omp:show-keys")); }}>
+              <span className="kbd">?</span>
+              <span>Every hotkey — the fast way around the player</span>
+            </button>
+            <button className="tips-item" onClick={openFile}>
+              <Icon name="download" size={15} />
+              <span><b>Drag &amp; drop</b> any video, song or playlist onto the window</span>
+            </button>
+            <button className="tips-item" onClick={() => { closeTips(); navigate("settings"); }}>
+              <span className="kbd">Ctrl+K</span>
+              <span>Search everything · <b>Ctrl+B</b> pins a moment in any video</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ---------- QUICK LAUNCH TILES — live counts from the database ---------- */}
       <div className="quick-grid anim-in d1">

@@ -1,4 +1,4 @@
-import { useState, useEffect, useSyncExternalStore } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { Icon } from "../components/Icon";
 import { toast } from "../components/Toast";
 import type { Settings as SettingsShape } from "../lib/store";
@@ -164,6 +164,38 @@ export function Settings({ settings, update }: { settings: SettingsShape; update
 
   const scanning = !!stats?.scanning;
 
+  // v0.18.0 — ULTRA EASY: type-to-filter the whole Settings page. The
+  // sections are flat static siblings (section-label + card pairs), so the
+  // filter measures each group's real text and folds non-matches away
+  // imperatively — no JSX re-wrapping, and it survives every re-render
+  // (React never manages `style` on these nodes). Live-updated text (health
+  // rows, storage stats) re-runs the walk when it arrives.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [q, setQ] = useState("");
+  const [noHits, setNoHits] = useState(false);
+  const qTrim = q.trim().toLowerCase();
+  useEffect(() => {
+    const root = wrapRef.current;
+    if (!root) return;
+    const kids = Array.from(root.children) as HTMLElement[];
+    let group: HTMLElement[] = [];
+    let any = false;
+    const flush = () => {
+      if (!group.length) return;
+      const hit = !qTrim || group.some((el) => (el.textContent || "").toLowerCase().includes(qTrim));
+      if (hit) any = true;
+      for (const el of group) el.style.display = hit ? "" : "none";
+      group = [];
+    };
+    for (const el of kids) {
+      if (el.classList.contains("page-head")) continue; // always visible
+      if (el.classList.contains("section-label")) flush();
+      group.push(el);
+    }
+    flush();
+    setNoHits(!!qTrim && !any);
+  }, [qTrim, health, stats, diag, eng]);
+
   const setEngine = (pref: "auto" | "mpv" | "web") => {
     update({ engine: pref });
     void initEngine(pref).then((info) => {
@@ -212,10 +244,22 @@ export function Settings({ settings, update }: { settings: SettingsShape; update
   };
 
   return (
-    <div className="settings-wrap">
+    <div className="settings-wrap" ref={wrapRef}>
       <div className="page-head">
         <div className="page-title">Settings</div>
         <div className="page-sub">Everything is stored locally. No accounts, no telemetry.</div>
+        <input
+          className="input set-search"
+          placeholder="Filter settings — try “engine”, “theme”, “subtitles”…"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          aria-label="Filter settings"
+        />
+        {noHits && (
+          <div style={{ fontSize: 12.5, color: "var(--text-3)", marginTop: 10 }}>
+            No settings match “{q.trim()}” — try another word.
+          </div>
+        )}
       </div>
 
       <div className="section-label">Appearance</div>

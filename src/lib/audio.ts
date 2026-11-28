@@ -103,19 +103,43 @@ try {
 // every ~12 broadcasts so a freshly opened widget window syncs quickly.
 // The widget merges incoming patches over its previous state, so an omitted
 // queue simply means "unchanged".
+// v0.18.0 — ULTRA SMOOTH: the queue is only stringified when its reference
+// actually changes (a 4 Hz JSON.stringify of hundreds of tracks ran on every
+// tick), and time-only updates broadcast at most ~1×/second — subscribers
+// still get every tick, the widget/OS integration just skips the flood.
+let lastQueueRef: AudioTrack[] | null = null;
 let lastQueueJson = "";
+let queueChangedSinceBcast = false;
 let bcastCount = 0;
+
+// v0.18.0 — ULTRA SMOOTH: playback-position updates land in the store at
+// most ~1×/second (was 4×/second). Every set notifies React subscribers —
+// the whole Music screen used to re-render four times a second — and every
+// set broadcast a full snapshot to the widget window. Position displays at
+// 1 Hz look exactly like VLC; the seek/volume paths set explicitly and stay
+// instant.
+let lastTimeSet = 0;
+function timeState(t: number, d: number) {
+  const now = Date.now();
+  if (now - lastTimeSet < 900) return;
+  lastTimeSet = now;
+  audioStore.set({ time: t, dur: d });
+}
 
 function snapshotSmart(): Record<string, unknown> {
   const st = audioStore.get();
-  const qj = JSON.stringify(st.queue);
-  const includeQueue = qj !== lastQueueJson || bcastCount % 12 === 0;
+  if (st.queue !== lastQueueRef) {
+    lastQueueRef = st.queue;
+    lastQueueJson = JSON.stringify(st.queue);
+    queueChangedSinceBcast = true;
+  }
+  const includeQueue = queueChangedSinceBcast || bcastCount % 12 === 0;
   bcastCount++;
-  if (includeQueue) lastQueueJson = qj;
+  if (includeQueue) queueChangedSinceBcast = false;
   const copy: Record<string, unknown> = JSON.parse(
     JSON.stringify({ ...st, queue: undefined })
   );
-  if (includeQueue) copy.queue = JSON.parse(qj);
+  if (includeQueue) copy.queue = JSON.parse(lastQueueJson);
   return copy;
 }
 
@@ -136,7 +160,7 @@ function broadcast() {
 const el: HTMLAudioElement | null = typeof Audio !== "undefined" ? new Audio() : null;
 if (el) {
   el.addEventListener("timeupdate", () => {
-    audioStore.set({ time: el.currentTime, dur: Number.isFinite(el.duration) ? el.duration : 0 });
+    timeState(el.currentTime, Number.isFinite(el.duration) ? el.duration : 0);
     addWatch("music", el.currentTime);
   });
   el.addEventListener("ended", () => onEnded());
@@ -508,7 +532,7 @@ if (isTauri) {
     if (!st.track) return; // engine belongs to video — ignore
     switch (e.kind) {
       case "tick":
-        audioStore.set({ time: e.t ?? 0, dur: st.dur || 0 });
+        timeState(e.t ?? 0, st.dur || 0);
         addWatch("music", e.t ?? 0);
         if (st.track.kind === "file" && (e.t ?? 0) > 0) {
           const now = Date.now();
@@ -610,12 +634,18 @@ if (isTauri) {
 // (title · artist · cover art) in the Windows media flyout, and hardware
 // media keyboard keys light up. Cheap, standard, no native code.
 
+let lastMsSig = "";
 function syncMediaSession() {
   if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
   const ms = (navigator as unknown as { mediaSession: MediaSession }).mediaSession;
   try {
     const st = audioStore.get();
     const t = st.track;
+    // v0.18.0 — rebuilding MediaMetadata 4×/second was pure garbage-collection
+    // churn: only track/icy/playback-state changes can alter it
+    const sig = `${t?.id ?? ""}|${st.live ? st.icy : t?.title ?? ""}|${st.playing ? "p" : "s"}`;
+    if (sig === lastMsSig) return;
+    lastMsSig = sig;
     if (!t) {
       ms.metadata = null;
       ms.playbackState = "paused";

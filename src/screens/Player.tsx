@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
+  useCallback, useEffect, useRef, useState, useSyncExternalStore,
 } from "react";
 import { Icon } from "../components/Icon";
 import { toast } from "../components/Toast";
@@ -10,6 +10,8 @@ import { fmtTime, pct } from "../lib/format";
 import { invoke, isTauri, openMediaFile, openSubtitleFile, APP_VERSION } from "../lib/tauri";
 import { videoQueue, type RepeatMode } from "../lib/videoQueue";
 import { robustSeek } from "../lib/media";
+// v0.18.0 — ULTRA SMOOTH: engine ticks feed this clock, not React state
+import { clock } from "../lib/clock";
 import { engineStore, onMpvEvent, attachEngine, detachEngine, parseTracks } from "../lib/engine";
 import { audioStore, stopSession, type AudioState } from "../lib/audio";
 import { sleepTimer } from "../lib/sleep";
@@ -30,6 +32,104 @@ const ASPECTS: { id: Aspect; label: string }[] = [
 ];
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+
+// ---- v0.18.0 — ULTRA SMOOTH leaves ----------------------------------------
+// These two subscribe to the playback clock and repaint their few DOM nodes
+// directly (textContent / value / --fill). The Player tree itself never
+// re-renders on engine ticks anymore — the fill bar moves at rAF rate while
+// 1700 lines of JSX sit perfectly still. While the user scrubs, `scrubVal`
+// (React state, passed down) stays the source of truth and the clock
+// subscription stands aside.
+function ClockTimeLabel({ dur, scrubVal }: { dur: number; scrubVal: number | null }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const paint = () => {
+      if (ref.current && scrubVal === null) ref.current.textContent = fmtTime(clock.now());
+    };
+    paint();
+    return clock.sub(paint);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrubVal]);
+  const shown = scrubVal !== null && dur > 0 ? (scrubVal / 1000) * dur : clock.now();
+  return <span className="seek-time" ref={ref}>{fmtTime(shown)}</span>;
+}
+
+function ClockSeekSlider({
+  dur, scrubVal, bufferedPct, chapters, bookmarks, onInput, onCommit,
+}: {
+  dur: number;
+  scrubVal: number | null;
+  bufferedPct: number;
+  chapters: { title: string; time: number }[];
+  bookmarks: BM[];
+  onInput: (raw: number) => void;
+  onCommit: () => void;
+}) {
+  const inRef = useRef<HTMLInputElement>(null);
+  const scrubRef = useRef(scrubVal);
+  scrubRef.current = scrubVal;
+  // hover lives INSIDE the leaf: hovering the seek bar used to re-render the
+  // whole Player at pointer-move rate — now it re-renders this 30-line leaf
+  const [hoverPct, setHoverPct] = useState<number | null>(null);
+  useEffect(() => {
+    const paint = () => {
+      const el = inRef.current;
+      if (!el || scrubRef.current !== null) return; // dragging: React owns the value
+      el.value = String(Math.round(pct(clock.now(), dur) * 10));
+      el.style.setProperty("--fill", `${pct(clock.now(), dur)}%`);
+    };
+    paint();
+    return clock.sub(paint);
+  }, [dur]);
+  const displayPct = scrubVal !== null ? scrubVal / 10 : pct(clock.now(), dur);
+  return (
+    <div
+      style={{ position: "relative", flex: 1, minWidth: 0 }}
+      onMouseMove={(e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        const p = clamp(((e.clientX - r.left) / r.width) * 100, 0, 100);
+        setHoverPct(Number.isFinite(p) ? p : null);
+      }}
+      onMouseLeave={() => setHoverPct(null)}
+    >
+      <input
+        type="range"
+        className="slider thin"
+        min={0}
+        max={1000}
+        step={1}
+        value={Math.round(displayPct * 10)}
+        style={{ ["--fill" as string]: `${displayPct}%`, ["--buffered" as string]: `${bufferedPct}%` }}
+        onChange={(e) => onInput(Number(e.target.value))}
+        onPointerUp={onCommit}
+        onKeyUp={onCommit}
+        onBlur={onCommit}
+        aria-label="Seek"
+      />
+      {chapters.length > 0 && dur > 0 && chapters.map((c, i) => (
+        <span
+          key={`ch${i}`}
+          className="seek-tick"
+          style={{ left: `${pct(c.time, dur)}%` }}
+          title={c.title || `Chapter ${i + 1}`}
+        />
+      ))}
+      {bookmarks.length > 0 && dur > 0 && bookmarks.map((b) => (
+        <span
+          key={`bm${b.at}`}
+          className="seek-bm"
+          style={{ left: `${pct(b.t, dur)}%` }}
+          title={`Bookmark ${fmtTime(b.t)}`}
+        />
+      ))}
+      {hoverPct !== null && dur > 0 && (
+        <div className="seek-preview" style={{ left: `${hoverPct}%` }}>
+          {fmtTime((hoverPct / 100) * dur)}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function Player({ settings }: { settings: Settings }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -52,7 +152,11 @@ export function Player({ settings }: { settings: Settings }) {
   const isMpv = eng.kind === "mpv";
 
   const [playing, setPlaying] = useState(false);
-  const [time, setTime] = useState(0);
+  // v0.18.0 — ULTRA SMOOTH: `time` left React state. Engine ticks feed the
+  // module-level clock (src/lib/clock.ts) and the seek-bar leaves subscribe;
+  // what stays here is the chapter index — it flips a few times per video,
+  // not 4×/second.
+  const [curChapter, setCurChapter] = useState(-1);
   const [dur, setDur] = useState(0);
   const [bufferedPct, setBufferedPct] = useState(0);
   const [vol, setVol] = useState(1);
@@ -66,7 +170,6 @@ export function Player({ settings }: { settings: Settings }) {
 
   // timeline scrubbing — null = idle; 0..1000 while dragging
   const [scrubVal, setScrubVal] = useState<number | null>(null);
-  const [hoverPct, setHoverPct] = useState<number | null>(null);
 
   // VLC-grade state
   const [loopA, setLoopA] = useState<number | null>(null);
@@ -146,6 +249,7 @@ export function Player({ settings }: { settings: Settings }) {
     setTracks([]);
     setDims(null);
     setChapters([]);
+    setCurChapter(-1);
     setVidErr(false);
     cueSnap.current = null;
     // v0.15.0 — stall watchdog: if the WebView can't even read the header
@@ -243,7 +347,8 @@ export function Player({ settings }: { settings: Settings }) {
     return onMpvEvent((e) => {
       switch (e.kind) {
         case "tick": {
-          setTime(e.t);
+          clock.set(e.t);
+          syncChapter(e.t);
           addWatch("video", e.t);
           const now = Date.now();
           if (!custom.url && now - lastSave.current > 2000) {
@@ -268,7 +373,11 @@ export function Player({ settings }: { settings: Settings }) {
           setDims(e.vw ? { w: e.vw, h: e.vh } : null);
           // v0.17.0 — embedded chapters ride the same event: one IPC per load
           void invoke<{ chapters: { title: string; time: number }[] } | null>("mpv_chapters")
-            .then((s) => setChapters(Array.isArray(s?.chapters) ? s.chapters : []))
+            .then((s) => {
+              const chs = Array.isArray(s?.chapters) ? s.chapters : [];
+              setChapters(chs);
+              syncChapter(clock.now(), chs);
+            })
             .catch(() => setChapters([]));
           break;
         }
@@ -483,19 +592,22 @@ export function Player({ settings }: { settings: Settings }) {
     if (isLive) return;
     if (isMpv) {
       void invoke("mpv_seek", { t: Math.max(0, target) });
-      setTime(Math.max(0, target));
+      clock.set(Math.max(0, target));
+      syncChapter(target);
       return;
     }
     const v = videoRef.current;
     if (!v) return;
     void robustSeek(v, target, src);
-    setTime(v.currentTime);
+    clock.set(v.currentTime);
+    syncChapter(v.currentTime);
   };
 
   const stopPlayback = () => {
     if (isMpv) {
       void invoke("mpv_stop");
-      setTime(0);
+      clock.set(0);
+      syncChapter(0);
       showOsd("Stopped");
       return;
     }
@@ -503,7 +615,8 @@ export function Player({ settings }: { settings: Settings }) {
     if (!v) return;
     v.pause();
     void robustSeek(v, 0, src);
-    setTime(0);
+    clock.set(0);
+    syncChapter(0);
     showOsd("Stopped");
   };
 
@@ -511,14 +624,17 @@ export function Player({ settings }: { settings: Settings }) {
     if (isLive) return;
     if (isMpv) {
       void invoke("mpv_seek", { t: delta, rel: true });
-      setTime((t) => Math.max(0, t + delta));
+      const nt = Math.max(0, clock.now() + delta);
+      clock.set(nt);
+      syncChapter(nt);
       if (msg) showOsd(msg);
       return;
     }
     const v = videoRef.current;
     if (!v || !Number.isFinite(v.duration)) return;
     void robustSeek(v, v.currentTime + delta, src);
-    setTime(v.currentTime);
+    clock.set(v.currentTime);
+    syncChapter(v.currentTime);
     if (msg) showOsd(msg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showOsd, src, isMpv, isLive]);
@@ -528,13 +644,13 @@ export function Player({ settings }: { settings: Settings }) {
     if (isLive) { showOsd("A-B loop off on live streams"); return; }
     if (isMpv) {
       if (loopA === null) {
-        setLoopA(time);
-        showOsd(`A-B loop: start ${fmtTime(time)}`);
+        setLoopA(clock.now());
+        showOsd(`A-B loop: start ${fmtTime(clock.now())}`);
       } else if (loopB === null) {
-        if (time <= loopA) { setLoopA(null); void invoke("mpv_set_ab", { a: null, b: null }); showOsd("A-B loop cleared"); return; }
-        setLoopB(time);
-        void invoke("mpv_set_ab", { a: loopA, b: time });
-        showOsd(`A-B loop on (${fmtTime(loopA)} → ${fmtTime(time)})`);
+        if (clock.now() <= loopA) { setLoopA(null); void invoke("mpv_set_ab", { a: null, b: null }); showOsd("A-B loop cleared"); return; }
+        setLoopB(clock.now());
+        void invoke("mpv_set_ab", { a: loopA, b: clock.now() });
+        showOsd(`A-B loop on (${fmtTime(loopA)} → ${fmtTime(clock.now())})`);
       } else {
         setLoopA(null);
         setLoopB(null);
@@ -594,14 +710,20 @@ export function Player({ settings }: { settings: Settings }) {
   };
 
   // ---- chapters (v0.17.0 — embedded MKV/MP4 chapters, mpv engine) ----------
-  const curChapter = useMemo(() => {
+  // current chapter index, recomputed on the ticks we already touch —
+  // setState with the same value bails out, so this costs nothing until the
+  // playhead actually crosses a chapter boundary
+  const chaptersRef = useRef(chapters);
+  chaptersRef.current = chapters;
+  const syncChapter = (t: number, list?: { title: string; time: number }[]) => {
+    const chs = list ?? chaptersRef.current;
     let idx = -1;
-    for (let i = 0; i < chapters.length; i++) {
-      if (chapters[i].time <= time + 0.05) idx = i;
+    for (let i = 0; i < chs.length; i++) {
+      if (chs[i].time <= t + 0.05) idx = i;
       else break;
     }
-    return idx;
-  }, [chapters, time]);
+    setCurChapter(idx);
+  };
 
   const chapterTo = (idx: number) => {
     const c = chapters[idx];
@@ -612,7 +734,7 @@ export function Player({ settings }: { settings: Settings }) {
 
   const nextChapter = () => {
     if (!chapters.length || isLive) return;
-    const idx = chapters.findIndex((c) => c.time > time + 0.5);
+    const idx = chapters.findIndex((c) => c.time > clock.now() + 0.5);
     if (idx >= 0) chapterTo(idx);
     else showOsd("No more chapters");
   };
@@ -621,7 +743,7 @@ export function Player({ settings }: { settings: Settings }) {
     if (!chapters.length || isLive) return;
     // VLC rule: a few seconds in → back to the chapter's own start; deeper
     // than that → to the previous chapter
-    if (curChapter >= 0 && time - chapters[curChapter].time > 3) chapterTo(curChapter);
+    if (curChapter >= 0 && clock.now() - chapters[curChapter].time > 3) chapterTo(curChapter);
     else if (curChapter > 0) chapterTo(curChapter - 1);
     else { doSeek(0); showOsd("Chapter 1"); }
   };
@@ -629,10 +751,10 @@ export function Player({ settings }: { settings: Settings }) {
   // ---- bookmarks (v0.17.0 — save-this-spot pins, all engines) --------------
   const addBm = () => {
     if (isLive) { showOsd("Bookmarks off on live streams"); return; }
-    const b = addBookmark(bmKey, time);
+    const b = addBookmark(bmKey, clock.now());
     setBookmarks((bs) => [...bs.filter((x) => x.at !== b.at), b].sort((x, y) => x.t - y.t));
-    showOsd(`Bookmark ${fmtTime(time)}`);
-    toast(`Bookmark added at ${fmtTime(time)}`, "ok");
+    showOsd(`Bookmark ${fmtTime(clock.now())}`);
+    toast(`Bookmark added at ${fmtTime(clock.now())}`, "ok");
   };
   const delBm = (at: number) => {
     removeBookmark(bmKey, at);
@@ -791,9 +913,7 @@ export function Player({ settings }: { settings: Settings }) {
     videoQueue.prev();
   };
 
-  // ---- timeline scrubbing -----------------------------------------------------
-  const displayPct = scrubVal !== null ? scrubVal / 10 : pct(time, dur);
-  const displayTime = scrubVal !== null && dur > 0 ? (scrubVal / 1000) * dur : time;
+  // ---- timeline scrubbing (moved into the ClockSeekSlider leaf, v0.18.0) ----
 
   const onSeekInput = (raw: number) => {
     setScrubVal(raw);
@@ -923,6 +1043,28 @@ export function Player({ settings }: { settings: Settings }) {
     return () => window.removeEventListener("keydown", on);
   }, []);
 
+  // v0.18.0 — ULTRA EASY: the mouse wheel over the video changes the volume;
+  // Shift+wheel seeks ±5s — VLC muscle memory, zero button hunting. A native
+  // non-passive listener (React attaches wheel as passive on the root, so
+  // preventDefault would be ignored there).
+  const wheelHandler = useRef<(e: WheelEvent) => void>(() => {});
+  wheelHandler.current = (e: WheelEvent) => {
+    e.preventDefault();
+    if (e.shiftKey) {
+      const d = e.deltaY > 0 ? -5 : 5;
+      seekBy(d, d > 0 ? "+5s" : "−5s");
+    } else {
+      setVolume(vol + (e.deltaY > 0 ? -0.05 : 0.05));
+    }
+  };
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const on = (e: WheelEvent) => wheelHandler.current(e);
+    el.addEventListener("wheel", on, { passive: false });
+    return () => el.removeEventListener("wheel", on);
+  }, []);
+
   // jump-to-time modal: Esc closes (Player's own hotkeys are paused while an
   // overlay is up, so it needs its own listener)
   const jumpEsc = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -977,7 +1119,7 @@ export function Player({ settings }: { settings: Settings }) {
       {
         label: "Bookmarks", icon: "bookmark",
         sub: [
-          { label: `Add bookmark at ${fmtTime(time)}`, hint: "Ctrl+B", onClick: addBm, disabled: isLive },
+          { label: `Add bookmark at ${fmtTime(clock.now())}`, hint: "Ctrl+B", onClick: addBm, disabled: isLive },
           ...(bookmarks.length > 0
             ? bookmarks.map((b) => ({
                 label: `Jump to ${fmtTime(b.t)}`, icon: "clock",
@@ -1108,7 +1250,8 @@ export function Player({ settings }: { settings: Settings }) {
               if (loopB !== null && v.currentTime >= loopB) {
                 void robustSeek(v, loopA ?? 0, src);
               }
-              setTime(v.currentTime);
+              clock.set(v.currentTime);
+              syncChapter(v.currentTime);
               const now = Date.now();
               if (!custom.url && now - lastSave.current > 2000) {
                 lastSave.current = now;
@@ -1123,7 +1266,11 @@ export function Player({ settings }: { settings: Settings }) {
             onProgress={() => {
               const v = videoRef.current;
               if (!v || !v.buffered.length || !Number.isFinite(v.duration) || v.duration <= 0) return;
-              setBufferedPct((v.buffered.end(v.buffered.length - 1) / v.duration) * 100);
+              // v0.18.0 — quantized to whole percents: progress events arrive
+              // several times a second, and a sub-percent state change used to
+              // re-render the whole Player for an invisible update
+              const next = Math.round((v.buffered.end(v.buffered.length - 1) / v.duration) * 100);
+              setBufferedPct((cur) => (Math.abs(cur - next) >= 1 ? next : cur));
             }}
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
@@ -1257,7 +1404,7 @@ export function Player({ settings }: { settings: Settings }) {
                 </>
               )}
               <div>Resolution&nbsp;&nbsp;{isMpv ? (dims ? `${dims.w}×${dims.h}` : "?") : `${videoRef.current?.videoWidth ?? "?"}×${videoRef.current?.videoHeight ?? "?"}`}</div>
-              <div>Position&nbsp;&nbsp;&nbsp;&nbsp;{fmtTime(time)} / {fmtTime(dur)} ({Math.round(pct(time, dur))}%)</div>
+              <div>Position&nbsp;&nbsp;&nbsp;&nbsp;{fmtTime(clock.now())} / {fmtTime(dur)} ({Math.round(pct(clock.now(), dur))}%)</div>
               <div>Speed · Vol&nbsp;&nbsp;{rate}× · {Math.round(vol * 100)}%</div>
               <div>Buffered&nbsp;&nbsp;&nbsp;{isMpv ? "native demuxer" : `${Math.round(bufferedPct)}%`}</div>
               {quality && <div>Frames&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{quality.totalVideoFrames} decoded · {quality.droppedVideoFrames} dropped</div>}
@@ -1376,66 +1523,30 @@ export function Player({ settings }: { settings: Settings }) {
         )}
       </div>
 
-      {/* control bar — only auto-hides while fullscreen; windowed keeps it */}
+      {/* control bar — only auto-hides while fullscreen; windowed keeps it.
+          v0.18.0: the seek row is the ClockTimeLabel + ClockSeekSlider leaves
+          — engine ticks repaint THEM, never the Player tree. */}
       <div className={`player-bar ${fs && fsIdle ? "fs-idle" : ""}`}>
-        <div
-          className="seek-wrap"
-          onMouseMove={(e) => {
-            if (isLive) return;
-            const r = e.currentTarget.getBoundingClientRect();
-            const p = clamp(((e.clientX - r.left - 56) / (r.width - 112)) * 100, 0, 100);
-            setHoverPct(Number.isFinite(p) ? p : null);
-          }}
-          onMouseLeave={() => setHoverPct(null)}
-        >
+        <div className="seek-wrap">
           {isLive ? (
             <>
               <span className="live-chip on" style={{ margin: "0 8px" }}>LIVE</span>
-              <span className="seek-time">{fmtTime(displayTime)}</span>
+              <ClockTimeLabel dur={dur} scrubVal={null} />
               <span style={{ flex: 1 }} />
               <span className="seek-time right">direct stream</span>
             </>
           ) : (
             <>
-          <span className="seek-time">{fmtTime(displayTime)}</span>
-          <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-            <input
-              type="range"
-              className="slider thin"
-              min={0}
-              max={1000}
-              step={1}
-              value={Math.round(displayPct * 10)}
-              style={{ ["--fill" as string]: `${displayPct}%`, ["--buffered" as string]: `${bufferedPct}%` }}
-              onChange={(e) => onSeekInput(Number(e.target.value))}
-              onPointerUp={commitSeek}
-              onKeyUp={commitSeek}
-              onBlur={commitSeek}
-              aria-label="Seek"
-            />
-            {/* v0.17.0 — chapter ticks + bookmark dots ride the seek bar */}
-            {chapters.length > 0 && dur > 0 && chapters.map((c, i) => (
-              <span
-                key={`ch${i}`}
-                className="seek-tick"
-                style={{ left: `${pct(c.time, dur)}%` }}
-                title={c.title || `Chapter ${i + 1}`}
-              />
-            ))}
-            {bookmarks.length > 0 && dur > 0 && bookmarks.map((b) => (
-              <span
-                key={`bm${b.at}`}
-                className="seek-bm"
-                style={{ left: `${pct(b.t, dur)}%` }}
-                title={`Bookmark ${fmtTime(b.t)}`}
-              />
-            ))}
-            {hoverPct !== null && dur > 0 && (
-              <div className="seek-preview" style={{ left: `${hoverPct}%` }}>
-                {fmtTime((hoverPct / 100) * dur)}
-              </div>
-            )}
-          </div>
+          <ClockTimeLabel dur={dur} scrubVal={scrubVal} />
+          <ClockSeekSlider
+            dur={dur}
+            scrubVal={scrubVal}
+            bufferedPct={bufferedPct}
+            chapters={chapters}
+            bookmarks={bookmarks}
+            onInput={onSeekInput}
+            onCommit={commitSeek}
+          />
           <span className="seek-time right">{fmtTime(dur)}</span>
             </>
           )}
@@ -1653,7 +1764,7 @@ export function Player({ settings }: { settings: Settings }) {
             {menu === "bm" && (
               <div className="menu up menu-scroll" onMouseLeave={() => setMenu(null)}>
                 <button className="menu-item" onClick={() => { addBm(); setMenu(null); }}>
-                  <span className="grow">Add at {fmtTime(time)}</span><span className="kbd">Ctrl+B</span>
+                  <span className="grow">Add at {fmtTime(clock.now())}</span><span className="kbd">Ctrl+B</span>
                 </button>
                 {bookmarks.length > 0 && <div className="menu-sep" />}
                 {bookmarks.map((b) => (
@@ -1712,7 +1823,7 @@ export function Player({ settings }: { settings: Settings }) {
             <div className="modal-body">
               <input
                 className="input" autoFocus placeholder="mm:ss or seconds — e.g. 1:30"
-                defaultValue={fmtTime(time)}
+                defaultValue={fmtTime(clock.now())}
                 onKeyDown={(e) => {
                   if (e.key !== "Enter") return;
                   const raw = e.currentTarget.value.trim();

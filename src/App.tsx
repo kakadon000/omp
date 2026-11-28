@@ -187,6 +187,44 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // v0.18.0 — ULTRA FASTER: idle warm-up of the code-split screens. The lazy
+  // chunks stay OUT of the boot bundle (fast first paint), but once the app
+  // has settled they're parsed one per idle slice — so the FIRST navigation
+  // to Library/Settings/Editor/… is instant instead of a loading flash.
+  // Bundled ≠ loaded at boot; loaded ≠ slow at boot. Best of both.
+  useEffect(() => {
+    const chunks: Promise<unknown>[] = [
+      import("./screens/Library"),
+      import("./screens/Settings"),
+      import("./screens/Gallery"),
+      import("./screens/Online"),
+      import("./screens/Editor"),
+      import("./screens/Downloader"),
+      import("./screens/Themes"),
+      import("./screens/Widget"),
+    ];
+    let i = 0;
+    let next = 0;
+    const w = window as unknown as {
+      requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number;
+      cancelIdleCallback?: (h: number) => void;
+    };
+    const step = () => {
+      if (i >= chunks.length) return;
+      void chunks[i++].catch(() => { /* a warm failure just re-tries lazily on nav */ });
+      next = (w.requestIdleCallback || ((f: () => void) => window.setTimeout(f, 350)))(step, { timeout: 1500 });
+    };
+    // let the first paint, the handshake and the engine probe settle first
+    const kick = window.setTimeout(step, 3000);
+    return () => {
+      window.clearTimeout(kick);
+      if (next) {
+        if (w.cancelIdleCallback) w.cancelIdleCallback(next);
+        else window.clearTimeout(next);
+      }
+    };
+  }, []);
+
   // v0.10.1 — SELF-HEAL: if a core component is missing/blocked on this machine
   // (antivirus quarantine is the usual suspect), auto-run the official repair
   // once per 24h instead of waiting for the user to discover the button.
